@@ -113,6 +113,7 @@ def simulate_sparse_nb(
     day_eq = np.empty(nd, dtype=np.float64)
     # Upper bound on visited bars: every in-market bar, worst case all bars.
     im_eq = np.empty(n + 1, dtype=np.float64)
+    im_idx = np.empty(n + 1, dtype=np.int64)
     # Plus a trailing settlement value per trade (at most n//2 + 1 trades).
     pnls = np.empty(n // 2 + 2, dtype=np.float64)
     nt = 0
@@ -247,6 +248,7 @@ def simulate_sparse_nb(
                 pos = 0
                 last_eq = cash
                 im_eq[im_cnt] = cash
+                im_idx[im_cnt] = j
                 im_cnt += 1
                 if day_k < nd and day_end[day_k] == j:
                     day_eq[day_k] = last_eq
@@ -268,6 +270,7 @@ def simulate_sparse_nb(
             else:
                 eqv = cash + contracts * (entry - cj) - entry_fee
             im_eq[im_cnt] = eqv
+            im_idx[im_cnt] = j
             im_cnt += 1
             last_eq = eqv
             if day_k < nd and day_end[day_k] == j:
@@ -307,7 +310,7 @@ def simulate_sparse_nb(
         day_eq[day_k] = last_eq
         day_k += 1
 
-    return day_eq, im_eq[:im_cnt], pnls[:nt], nt
+    return day_eq, im_eq[:im_cnt], im_idx[:im_cnt], pnls[:nt], nt
 
 
 def simulate(
@@ -344,7 +347,7 @@ def simulate(
     e_long, e_short, xl_bar, xs_bar = prepare_signals(
         long_entry, long_exit, short_entry, short_exit
     )
-    day_eq, im_eq, pnls, nt = simulate_sparse_nb(
+    day_eq, im_eq, im_idx, pnls, nt = simulate_sparse_nb(
         open_a,
         high_a,
         low_a,
@@ -364,6 +367,7 @@ def simulate(
     return {
         "day_eq": day_eq,
         "in_market_eq": im_eq,
+        "in_market_idx": im_idx,
         "pnls": pnls,
         "n_trades": int(nt),
         "long_bars": e_long,
