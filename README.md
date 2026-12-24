@@ -25,7 +25,12 @@ structure of the problem:
   compares against every threshold with threshold-major numpy broadcasting,
   packing results to `uint64` bitsets (`bitsets_symmetric`, `to_bits`), which
   the kernel consumes via word-level bit scans (`simulate_fast_bits_nb`). No
-  dense index lists and no per-bar order-keeping scan are needed.
+  dense index lists and no per-bar order-keeping scan are needed. For grids of
+  >= 4 thresholds the sweep precomputes exact rank buckets once with
+  `searchsorted` (`_threshold_buckets`) so every threshold's bitsets come from
+  integer bucket comparisons, and the bitset kernel caches each direction's
+  next exit-signal bit across trades (j is monotonic). Both are exact by
+  construction and covered by parity tests.
 * **Event-sparse in-market loop** — while flat the engine jumps straight to the
   next entry signal; while in a position it jumps between *events* (a barrier
   touched or an exit signal) using per-block high/low summaries
@@ -116,6 +121,7 @@ Intel i7-5500U (2 cores / 4 threads), Linux, Python 3.13, numba 0.68:
 |---|---|---|
 | threshold sweep (optimised, chunked bitsets) | ~10 ms/config* | **~2.8 ms/config*** |
 | **10,000 configs × 4M bars, end-to-end** | — | **~28 s** |
+| — with bucket-rank scan + cached exit bit (0.2.2) | — | **~27.6 s** |
 | worst case: signal on every bar (~1.1M trades/config) | ~305 ms/config | ~132 ms/config |
 
 \* average across the full threshold range. The threshold scan is memory-bound

@@ -746,6 +746,8 @@ def simulate_fast_bits_nb(
     day_k = 0
 
     i = 0
+    xl_c = -1
+    xs_c = -1
 
     peak_eq = float(init_cash)
     peak_bar = -1
@@ -814,9 +816,13 @@ def simulate_fast_bits_nb(
                 break
 
             if pos > 0:
-                sig_bar = _next_set_bit(xl_bits, n, j)
+                if xl_c < j:
+                    xl_c = _next_set_bit(xl_bits, n, j)
+                sig_bar = xl_c
             else:
-                sig_bar = _next_set_bit(xs_bits, n, j)
+                if xs_c < j:
+                    xs_c = _next_set_bit(xs_bits, n, j)
+                sig_bar = xs_c
 
             barr_bar = _next_barrier_nb(high_a, low_a, hi_max, lo_min, block_size, j, sig_bar if sig_bar < n else n - 1, pos, stop, tp)
             if barr_bar > sig_bar:
@@ -1248,6 +1254,67 @@ def bitsets_symmetric(feature: np.ndarray, thresholds, block_bars: int = 16384):
             np.ascontiguousarray(out_s).view(np.uint64).copy())
 
 
+def _threshold_buckets(feature: np.ndarray, thrs_sorted):
+    """Exact rank buckets: count of thresholds strictly below each bar value.
+
+    ``bucket_L[i] = #{t in thrs_sorted : t < f[i]}``; ``bucket_S`` is the same
+    for ``-f`` (so ``f < -t`` becomes ``bucket_S > pos_last(t)``). Computed
+    with ``np.searchsorted``, exact for all values including ties.
+    """
+    n = feature.shape[0]
+    m = thrs_sorted.shape[0]
+    dtype = np.uint16 if m <= 65535 else np.uint32
+    if feature.dtype == np.float32:
+        a = thrs_sorted.astype(np.float32)
+        negf = -feature
+    else:
+        a = thrs_sorted.astype(np.float64)
+        negf = -feature
+    bl = np.searchsorted(a, feature, side="left").astype(dtype)
+    bs = np.searchsorted(a, negf, side="left").astype(dtype)
+    return bl, bs
+
+
+def _bucket_bitsets_chunk(bl: np.ndarray, bs: np.ndarray, pos_arr: np.ndarray, thrs_chunk, block_bars: int = 16384):
+    """Bitsets for a chunk of thresholds from precomputed bucket arrays.
+
+    ``pos_arr[k]`` is the index of the last sorted threshold equal to
+    ``thrs_chunk[k]``; ``f > t`` iff ``bucket_L > pos_arr[k]``.
+    """
+    m = pos_arr.shape[0]
+    n = bl.shape[0]
+    n_words = (n + 63) // 64
+    out_l = np.zeros((m, n_words * 8), dtype=np.uint8)
+    out_s = np.zeros((m, n_words * 8), dtype=np.uint8)
+    pdtype = bl.dtype
+    pos = pos_arr.astype(pdtype)
+    has_neg = bool(np.any(np.asarray(thrs_chunk) < 0.0))
+    bb = block_bars
+    for b0 in range(0, n, bb):
+        b1 = min(n, b0 + bb)
+        gt = bl[b0:b1][None, :] > pos[:, None]
+        lt = bs[b0:b1][None, :] > pos[:, None]
+        if has_neg:
+            lo = gt & ~lt
+            sh = lt & ~gt
+        else:
+            lo = gt
+            sh = lt
+        pl = np.packbits(lo, axis=1, bitorder="little")
+        ps = np.packbits(sh, axis=1, bitorder="little")
+        nb = pl.shape[1]
+        if nb % 8:
+            pad = 8 - (nb % 8)
+            pl = np.pad(pl, ((0, 0), (0, pad)))
+            ps = np.pad(ps, ((0, 0), (0, pad)))
+            nb = pl.shape[1]
+        byte0 = b0 // 8
+        out_l[:, byte0:byte0 + nb] = pl
+        out_s[:, byte0:byte0 + nb] = ps
+    return (np.ascontiguousarray(out_l).view(np.uint64).copy(),
+            np.ascontiguousarray(out_s).view(np.uint64).copy())
+
+
 def sweep_thresholds(
     feature: np.ndarray,
     thresholds: Sequence[float],
@@ -1305,8 +1372,22 @@ def sweep_thresholds(
 
     results: list[dict | None] = [None] * m
 
+    # A3: for grids with several thresholds precompute exact rank buckets once
+    # (searchsorted) so each threshold's bitsets come from fast integer compares.
+    use_buckets = m >= 4
+    bucket_L = bucket_S = sorted_thrs = None
+    if use_buckets:
+        sorted_thrs = np.sort(np.asarray(thrs_eff, dtype=np.float32 if feat.dtype == np.float32 else np.float64))
+        bucket_L, bucket_S = _threshold_buckets(feat, sorted_thrs)
+
     def _do_chunk(c0: int, c1: int):
-        lbits, sbits = bitsets_symmetric(feat, thrs_eff[c0:c1])
+        if use_buckets:
+            chunk_thrs = thrs_eff[c0:c1]
+            arr = np.asarray(chunk_thrs, dtype=sorted_thrs.dtype)
+            pos = np.searchsorted(sorted_thrs, arr, side="right") - 1
+            lbits, sbits = _bucket_bitsets_chunk(bucket_L, bucket_S, pos, chunk_thrs)
+        else:
+            lbits, sbits = bitsets_symmetric(feat, thrs_eff[c0:c1])
         out = []
         for kk in range(c1 - c0):
             k = c0 + kk
