@@ -1,6 +1,33 @@
 """KolibriBT — a tiny, numba-powered, event-sparse backtesting engine."""
 
 from .sim import prepare_signals, simulate, simulate_sparse_nb
+from ._fast import (
+    BLOCK_SIZE,
+    prepare_blocks,
+    prepare_signals_fast,
+    run_threshold_nb,
+    scan_gt,
+    scan_lt,
+    scan_symmetric,
+    simulate_fast,
+    simulate_fast_nb,
+    sweep_thresholds,
+)
 
-__version__ = "0.1.0"
-__all__ = ["prepare_signals", "simulate", "simulate_sparse_nb", "__version__"]
+__version__ = "0.2.0"
+__all__ = [
+    "prepare_signals",
+    "simulate",
+    "simulate_sparse_nb",
+    "BLOCK_SIZE",
+    "scan_gt",
+    "scan_lt",
+    "scan_symmetric",
+    "prepare_blocks",
+    "prepare_signals_fast",
+    "simulate_fast_nb",
+    "simulate_fast",
+    "run_threshold_nb",
+    "sweep_thresholds",
+    "__version__",
+]
