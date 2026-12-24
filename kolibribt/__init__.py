@@ -11,10 +11,14 @@ from ._fast import (
     scan_symmetric,
     simulate_fast,
     simulate_fast_nb,
+    simulate_fast_bits_nb,
     sweep_thresholds,
+    to_bits,
+    bits_from_indices,
+    bitsets_symmetric,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 __all__ = [
     "prepare_signals",
     "simulate",
@@ -27,7 +31,11 @@ __all__ = [
     "prepare_signals_fast",
     "simulate_fast_nb",
     "simulate_fast",
+    "simulate_fast_bits_nb",
     "run_threshold_nb",
     "sweep_thresholds",
+    "to_bits",
+    "bits_from_indices",
+    "bitsets_symmetric",
     "__version__",
 ]

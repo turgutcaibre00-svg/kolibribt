@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kolibribt"
-version = "0.2.0"
+version = "0.2.1"
 description = "Event-sparse, numba-jitted bar backtesting engine for fast parameter sweeps"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -33,6 +33,10 @@ __all__ = [
     "simulate_fast",
     "run_threshold_nb",
     "sweep_thresholds",
+    "simulate_fast_bits_nb",
+    "to_bits",
+    "bits_from_indices",
+    "bitsets_symmetric",
 ]
 
 BLOCK_SIZE = 128
@@ -86,10 +90,12 @@ def _scan_sym_nb(a, thr, lo_buf, so_buf):
     ns = 0
     for i in range(a.shape[0]):
         v = a[i]
-        if v > thr:
+        gt = v > thr
+        lt = v < -thr
+        if gt and not lt:
             lo_buf[nl] = i
             nl += 1
-        elif v < -thr:
+        elif lt and not gt:
             so_buf[ns] = i
             ns += 1
     return nl, ns
@@ -176,6 +182,64 @@ def _prepare_signals_nb(le, lx, se, sx):
             xs_b[ixs] = i
             ixs += 1
     return long_b, short_b, xl_b, xs_b
+
+
+# --------------------------------------------------------------------------- #
+# Bitset signals (uint64 words, bit i = bar i, little bit order)
+# --------------------------------------------------------------------------- #
+@njit(cache=True, nogil=True)
+def _ctz64(x):
+    n = 0
+    if (x & np.uint64(0xFFFFFFFF)) == np.uint64(0):
+        n += 32
+        x = x >> np.uint64(32)
+    if (x & np.uint64(0xFFFF)) == np.uint64(0):
+        n += 16
+        x = x >> np.uint64(16)
+    if (x & np.uint64(0xFF)) == np.uint64(0):
+        n += 8
+        x = x >> np.uint64(8)
+    if (x & np.uint64(0xF)) == np.uint64(0):
+        n += 4
+        x = x >> np.uint64(4)
+    if (x & np.uint64(0x3)) == np.uint64(0):
+        n += 2
+        x = x >> np.uint64(2)
+    if (x & np.uint64(0x1)) == np.uint64(0):
+        n += 1
+    return n
+
+
+@njit(cache=True, nogil=True)
+def _next_set_bit(bits, n, start):
+    """Smallest bar index >= start whose bit is set (or n)."""
+    if start >= n:
+        return n
+    w = start >> 6
+    nw = bits.shape[0]
+    if w >= nw:
+        return n
+    shift = np.uint64(start & 63)
+    mask = np.uint64(0xFFFFFFFFFFFFFFFF) << shift
+    x = bits[w] & mask
+    while True:
+        if x != np.uint64(0):
+            idx = (w << 6) + _ctz64(x)
+            return idx if idx < n else n
+        w += 1
+        if w >= nw:
+            return n
+        x = bits[w]
+
+
+@njit(cache=True, nogil=True)
+def _bits_from_indices_nb(idx, n_words):
+    bits = np.zeros(n_words, dtype=np.uint64)
+    for t in range(idx.shape[0]):
+        i = idx[t]
+        if i >= 0:
+            bits[i >> 6] = bits[i >> 6] | (np.uint64(1) << np.uint64(i & 63))
+    return bits
 
 
 def _as_1d(a) -> np.ndarray:
@@ -642,6 +706,310 @@ def simulate_fast_nb(
 
 
 @njit(cache=True, nogil=True)
+def simulate_fast_bits_nb(
+    open_a,
+    high_a,
+    low_a,
+    close_a,
+    long_bits,
+    short_bits,
+    xl_bits,
+    xs_bits,
+    day_end,
+    hi_max,
+    lo_min,
+    block_size,
+    contracts,
+    sl_stop,
+    tp_stop,
+    fee_frac,
+    slip_frac,
+    init_cash,
+):
+    """Bitset-signal variant of :func:`simulate_fast_nb` (same semantics).
+
+    Signal inputs are ``uint64`` bitsets (bit i = bar i, little bit order) as
+    produced by :func:`to_bits` / the chunked threshold scanner. While flat the
+    kernel finds the next entry bit with word-level skips; time is still spent
+    only on in-market bars and events.
+    """
+    n = close_a.shape[0]
+    nd = day_end.shape[0]
+    day_eq = np.empty(nd, dtype=np.float64)
+    n_words = long_bits.shape[0]
+    # conservative trade bound: every bar could enter
+    pnls = np.empty(n // 2 + 2, dtype=np.float64)
+    nt = 0
+
+    cash = float(init_cash)
+    last_eq = float(init_cash)
+    day_k = 0
+
+    i = 0
+
+    peak_eq = float(init_cash)
+    peak_bar = -1
+    max_dd_pct = 0.0
+    max_dur = 0
+    had_sample = False
+    last_sample_eq = float(init_cash)
+
+    finished = False
+    while not finished:
+        # ---- flat: next entry-signal bar >= i ----
+        el = _next_set_bit(long_bits, n, i)
+        es = _next_set_bit(short_bits, n, i)
+        if el >= n and es >= n:
+            break
+        if es >= n or (el < n and el < es):
+            e = el
+            direction = 1
+        else:
+            e = es
+            direction = -1
+        g = e + 1
+        if g >= n:
+            break
+
+        while day_k < nd and day_end[day_k] < g:
+            day_eq[day_k] = last_eq
+            day_k += 1
+
+        # ---- entry fill at bar g open ----
+        oj = open_a[g]
+        if direction > 0:
+            entry = oj * (1.0 + slip_frac)
+            stop = entry * (1.0 - sl_stop) if sl_stop > 0.0 else 0.0
+            tp = entry * (1.0 + tp_stop) if tp_stop > 0.0 else 0.0
+        else:
+            entry = oj * (1.0 - slip_frac)
+            stop = entry * (1.0 + sl_stop) if sl_stop > 0.0 else 0.0
+            tp = entry * (1.0 - tp_stop) if tp_stop > 0.0 else 0.0
+        entry_fee = entry * contracts * fee_frac
+        pos = direction
+        peak_px = entry + (peak_eq - cash + entry_fee) / contracts if pos > 0 else entry - (peak_eq - cash + entry_fee) / contracts
+        trough_px = np.inf if pos > 0 else -np.inf
+        j = g
+        exit_pending = False
+
+        while True:
+            if exit_pending:
+                oj2 = open_a[j]
+                if pos > 0:
+                    ex = oj2 * (1.0 - slip_frac)
+                    gross = (ex - entry) * contracts
+                else:
+                    ex = oj2 * (1.0 + slip_frac)
+                    gross = (entry - ex) * contracts
+                p = gross - ex * contracts * fee_frac - entry_fee
+                cash += p
+                pnls[nt] = p
+                nt += 1
+                last_eq = cash
+                if day_k < nd and day_end[day_k] == j:
+                    day_eq[day_k] = last_eq
+                    day_k += 1
+                pos = 0
+                i = j
+                break
+
+            if pos > 0:
+                sig_bar = _next_set_bit(xl_bits, n, j)
+            else:
+                sig_bar = _next_set_bit(xs_bits, n, j)
+
+            barr_bar = _next_barrier_nb(high_a, low_a, hi_max, lo_min, block_size, j, sig_bar if sig_bar < n else n - 1, pos, stop, tp)
+            if barr_bar > sig_bar:
+                q_end = sig_bar if sig_bar < n else n
+                if q_end > n:
+                    q_end = n
+            else:
+                q_end = barr_bar
+
+            # quiet bars [j, q_end): only mark-to-market
+            while j < q_end:
+                cj = close_a[j]
+                if pos > 0:
+                    if cj >= peak_px:
+                        peak_eq = cash + contracts * (cj - entry) - entry_fee
+                        peak_px = cj
+                        peak_bar = j
+                        trough_px = np.inf
+                    else:
+                        if cj < trough_px:
+                            trough_px = cj
+                            dd = (cash + contracts * (cj - entry) - entry_fee) / peak_eq - 1.0
+                            if dd < -max_dd_pct / 100.0:
+                                max_dd_pct = -dd * 100.0
+                        dur = j - peak_bar
+                        if dur > max_dur:
+                            max_dur = dur
+                        last_sample_eq = cash + contracts * (cj - entry) - entry_fee
+                        had_sample = True
+                else:
+                    if cj <= peak_px:
+                        peak_eq = cash + contracts * (entry - cj) - entry_fee
+                        peak_px = cj
+                        peak_bar = j
+                        trough_px = -np.inf
+                    else:
+                        if cj > trough_px:
+                            trough_px = cj
+                            dd = (cash + contracts * (entry - cj) - entry_fee) / peak_eq - 1.0
+                            if dd < -max_dd_pct / 100.0:
+                                max_dd_pct = -dd * 100.0
+                        dur = j - peak_bar
+                        if dur > max_dur:
+                            max_dur = dur
+                        last_sample_eq = cash + contracts * (entry - cj) - entry_fee
+                        had_sample = True
+                if day_k < nd and day_end[day_k] == j:
+                    if pos > 0:
+                        last_eq = cash + contracts * (cj - entry) - entry_fee
+                    else:
+                        last_eq = cash + contracts * (entry - cj) - entry_fee
+                    day_eq[day_k] = last_eq
+                    day_k += 1
+                j += 1
+
+            if j >= n:
+                cj2 = close_a[n - 1]
+                if pos > 0:
+                    gross = (cj2 - entry) * contracts
+                else:
+                    gross = (entry - cj2) * contracts
+                p = gross - cj2 * contracts * fee_frac
+                pnls[nt] = p
+                nt += 1
+                cash += p
+                pos = 0
+                finished = True
+                break
+
+            if j == barr_bar:
+                oo = open_a[j]
+                hh = high_a[j]
+                ll = low_a[j]
+                hit_px = 0.0
+                is_stop = False
+                if pos > 0:
+                    if stop > 0.0 and ll <= stop:
+                        is_stop = True
+                        hit_px = oo if oo < stop else stop
+                    elif tp > 0.0 and hh >= tp:
+                        is_stop = False
+                        hit_px = oo if oo > tp else tp
+                else:
+                    if stop > 0.0 and hh >= stop:
+                        is_stop = True
+                        hit_px = oo if oo > stop else stop
+                    elif tp > 0.0 and ll <= tp:
+                        is_stop = False
+                        hit_px = oo if oo < tp else tp
+                if pos > 0:
+                    ex = hit_px * (1.0 - slip_frac) if is_stop else hit_px
+                    gross = (ex - entry) * contracts
+                else:
+                    ex = hit_px * (1.0 + slip_frac) if is_stop else hit_px
+                    gross = (entry - ex) * contracts
+                p = gross - ex * contracts * fee_frac - entry_fee
+                cash += p
+                pnls[nt] = p
+                nt += 1
+                pos = 0
+                last_eq = cash
+                if cash >= peak_eq:
+                    peak_eq = cash
+                    peak_bar = j
+                else:
+                    dur = j - peak_bar
+                    if dur > max_dur:
+                        max_dur = dur
+                    dd = cash / peak_eq - 1.0
+                    if dd < -max_dd_pct / 100.0:
+                        max_dd_pct = -dd * 100.0
+                last_sample_eq = cash
+                had_sample = True
+                if day_k < nd and day_end[day_k] == j:
+                    day_eq[day_k] = last_eq
+                    day_k += 1
+                if j == g:
+                    i = j
+                else:
+                    i = j + 1
+                break
+
+            # j == sig_bar < barr_bar: mark close, then exit at next open
+            cj = close_a[j]
+            if pos > 0:
+                if cj >= peak_px:
+                    peak_eq = cash + contracts * (cj - entry) - entry_fee
+                    peak_px = cj
+                    peak_bar = j
+                    trough_px = np.inf
+                else:
+                    if cj < trough_px:
+                        trough_px = cj
+                        dd = (cash + contracts * (cj - entry) - entry_fee) / peak_eq - 1.0
+                        if dd < -max_dd_pct / 100.0:
+                            max_dd_pct = -dd * 100.0
+                    dur = j - peak_bar
+                    if dur > max_dur:
+                        max_dur = dur
+                    last_sample_eq = cash + contracts * (cj - entry) - entry_fee
+                    had_sample = True
+            else:
+                if cj <= peak_px:
+                    peak_eq = cash + contracts * (entry - cj) - entry_fee
+                    peak_px = cj
+                    peak_bar = j
+                    trough_px = -np.inf
+                else:
+                    if cj > trough_px:
+                        trough_px = cj
+                        dd = (cash + contracts * (entry - cj) - entry_fee) / peak_eq - 1.0
+                        if dd < -max_dd_pct / 100.0:
+                            max_dd_pct = -dd * 100.0
+                    dur = j - peak_bar
+                    if dur > max_dur:
+                        max_dur = dur
+                    last_sample_eq = cash + contracts * (entry - cj) - entry_fee
+                    had_sample = True
+            if day_k < nd and day_end[day_k] == j:
+                if pos > 0:
+                    last_eq = cash + contracts * (cj - entry) - entry_fee
+                else:
+                    last_eq = cash + contracts * (entry - cj) - entry_fee
+                day_eq[day_k] = last_eq
+                day_k += 1
+            exit_pending = True
+            j += 1
+            if j >= n:
+                cj2 = close_a[n - 1]
+                if pos > 0:
+                    gross = (cj2 - entry) * contracts
+                else:
+                    gross = (entry - cj2) * contracts
+                p = gross - cj2 * contracts * fee_frac
+                pnls[nt] = p
+                nt += 1
+                cash += p
+                pos = 0
+                finished = True
+                break
+
+    while day_k < nd:
+        day_eq[day_k] = last_eq
+        day_k += 1
+
+    if had_sample and peak_bar >= 0 and last_sample_eq < peak_eq:
+        dur_end = n - peak_bar
+        if dur_end > max_dur:
+            max_dur = dur_end
+    return day_eq, pnls[:nt], nt, max_dd_pct, max_dur
+
+
+@njit(cache=True, nogil=True)
 def run_threshold_nb(
     feature,
     thr,
@@ -773,6 +1141,113 @@ def simulate_fast(
     }
 
 
+def to_bits(mask: np.ndarray) -> np.ndarray:
+    """Pack a boolean mask into ``uint64`` words (bit i = mask[i], little endian)."""
+    m = np.ascontiguousarray(np.asarray(mask, dtype=np.bool_).reshape(-1))
+    n = m.shape[0]
+    n_bytes = (n + 7) // 8
+    packed = np.packbits(m, bitorder="little")
+    n_words = (n_bytes + 7) // 8
+    out = np.zeros(n_words * 64, dtype=np.uint8)
+    out[:n_bytes] = packed
+    return out.view(np.uint64).copy()
+
+
+def bits_from_indices(idx: np.ndarray, n: int) -> np.ndarray:
+    """Build a bitset from a sparse index list."""
+    n_words = (n + 63) // 64
+    return _bits_from_indices_nb(np.ascontiguousarray(np.asarray(idx, dtype=np.int64).reshape(-1)), n_words)
+
+
+def _bits_pair_one(feature: np.ndarray, thr: float, block_bars: int = 65536):
+    """Build (long_bits, short_bits) for one threshold in cache-sized blocks.
+
+    ``feature`` may be float32 or float64; comparisons are done in float64 so
+    they match the numba reference thresholds bit-for-bit.
+    """
+    n = feature.shape[0]
+    n_words = (n + 63) // 64
+    out_l = np.zeros(n_words * 8, dtype=np.uint8)
+    out_s = np.zeros(n_words * 8, dtype=np.uint8)
+    bb = block_bars
+    if feature.dtype == np.float32:
+        # round the threshold to the feature's dtype so comparisons are exactly
+        # reproducible with the numba reference against the same rounded value
+        thr = float(np.float32(thr))
+    neg = -thr
+    for b0 in range(0, n, bb):
+        b1 = min(n, b0 + bb)
+        fb = feature[b0:b1]
+        gt = fb > thr
+        lt = fb < neg
+        if thr < 0.0:
+            lo = gt & ~lt
+            sh = lt & ~gt
+        else:
+            lo = gt
+            sh = lt
+        pl = np.packbits(lo, bitorder="little")
+        ps = np.packbits(sh, bitorder="little")
+        byte0 = b0 // 8
+        out_l[byte0:byte0 + pl.shape[0]] = pl
+        out_s[byte0:byte0 + ps.shape[0]] = ps
+    return out_l.view(np.uint64).copy(), out_s.view(np.uint64).copy()
+
+
+def bitsets_symmetric(feature: np.ndarray, thresholds, block_bars: int = 16384):
+    """Batched bitsets for ``f > thr`` (long) and ``f < -thr`` (short).
+
+    Thresholds are compared in chunks with threshold-major broadcasting over
+    cache-sized bar blocks (feature block read once from RAM per chunk), then
+    packed to bitsets. For float32 features the thresholds are rounded to
+    float32 so the comparison is exactly reproducible (same value in the numba
+    reference). Returns ``(long_bits, short_bits)`` each ``(m, n_words)`` uint64.
+    """
+    f = np.ascontiguousarray(np.asarray(feature).reshape(-1))
+    n = f.shape[0]
+    thrs_raw = [float(t) for t in thresholds]
+    m = len(thrs_raw)
+    n_words = (n + 63) // 64
+    out_l = np.zeros((m, n_words * 8), dtype=np.uint8)
+    out_s = np.zeros((m, n_words * 8), dtype=np.uint8)
+    if m == 0 or n == 0:
+        return (out_l.view(np.uint64).copy(), out_s.view(np.uint64).copy())
+    if f.dtype == np.float32:
+        thrs = np.asarray([float(np.float32(t)) for t in thrs_raw], dtype=np.float32)
+        feature64 = None
+    else:
+        thrs = np.asarray(thrs_raw, dtype=np.float64)
+        feature64 = f
+    neg = -thrs
+    has_neg = bool(np.any(thrs < 0.0))
+    bb = block_bars
+    for b0 in range(0, n, bb):
+        b1 = min(n, b0 + bb)
+        fb = f[b0:b1]
+        L = b1 - b0
+        gt = thrs[:, None] < fb[None, :]          # thr < f  ==  f > thr
+        lt = neg[:, None] > fb[None, :]           # f < -thr
+        if has_neg:
+            lo = gt & ~lt
+            sh = lt & ~gt
+        else:
+            lo = gt
+            sh = lt
+        pl = np.packbits(lo, axis=1, bitorder="little")
+        ps = np.packbits(sh, axis=1, bitorder="little")
+        nb = pl.shape[1]
+        if nb % 8:
+            pad = 8 - (nb % 8)
+            pl = np.pad(pl, ((0, 0), (0, pad)))
+            ps = np.pad(ps, ((0, 0), (0, pad)))
+            nb = pl.shape[1]
+        byte0 = b0 // 8
+        out_l[:, byte0:byte0 + nb] = pl
+        out_s[:, byte0:byte0 + nb] = ps
+    return (np.ascontiguousarray(out_l).view(np.uint64).copy(),
+            np.ascontiguousarray(out_s).view(np.uint64).copy())
+
+
 def sweep_thresholds(
     feature: np.ndarray,
     thresholds: Sequence[float],
@@ -786,25 +1261,29 @@ def sweep_thresholds(
     day_end: np.ndarray,
     blocks: tuple | None = None,
     contracts: float = 1.0,
-    sl_stop: float | float | Sequence[float] | None = None,
+    sl_stop: float | Sequence[float] | None = None,
     tp_stop: float | Sequence[float] | None = None,
     fees_frac: float = 0.0,
     slip_frac: float = 0.0,
     init_cash: float = 100_000.0,
     workers: int | None = None,
+    chunk_size: int = 32,
 ) -> list[dict]:
     """Parallel ``feature > thr / feature < -thr`` sweep over ``thresholds``.
 
-    ``sl_stop`` / ``tp_stop`` may be scalars or per-threshold sequences.
-    Returns one dict per threshold with ``day_eq``, ``pnls``, ``n_trades``,
-    ``max_drawdown_pct``, ``max_drawdown_duration_bars`` (input order).
+    Thresholds are grouped into chunks; each worker builds the chunk's signal
+    bitsets with vectorised, threshold-major numpy comparisons + ``packbits``
+    (feature blocks stay cache-resident and are read once per chunk) and runs
+    the bitset kernel for every threshold in the chunk. Results keep input
+    threshold order.
     """
     feat = np.ascontiguousarray(np.asarray(feature).reshape(-1))
     o, h, l, c, de, hi_max, lo_min, bs = _prep_data(open_, high, low, close, day_end, blocks)
-    if feat.shape[0] != c.shape[0]:
+    n = c.shape[0]
+    if feat.shape[0] != n:
         raise ValueError("feature and price arrays must have the same length")
-    xl = np.ascontiguousarray(np.asarray(exit_long_bars, dtype=np.int64))
-    xs = np.ascontiguousarray(np.asarray(exit_short_bars, dtype=np.int64))
+    xl_bits = bits_from_indices(exit_long_bars, n)
+    xs_bits = bits_from_indices(exit_short_bars, n)
     thrs = [float(x) for x in thresholds]
     m = len(thrs)
     if isinstance(sl_stop, (list, tuple, np.ndarray)):
@@ -818,22 +1297,45 @@ def sweep_thresholds(
     if workers is None:
         workers = min(4, os.cpu_count() or 1)
     workers = max(1, min(int(workers), m)) if m else 1
+    chunk = max(1, int(chunk_size))
+    if feat.dtype == np.float32:
+        thrs_eff = [float(np.float32(t)) for t in thrs]
+    else:
+        thrs_eff = list(thrs)
 
-    def _job(k: int):
-        day_eq, pnls, nt, mdd, mdur = run_threshold_nb(
-            feat, thrs[k], xl, xs, o, h, l, c, de, hi_max, lo_min, bs,
-            float(contracts), sls[k], tps[k], float(fees_frac), float(slip_frac), float(init_cash),
-        )
-        return {
-            "threshold": thrs[k],
-            "day_eq": day_eq,
-            "pnls": pnls,
-            "n_trades": int(nt),
-            "max_drawdown_pct": float(mdd),
-            "max_drawdown_duration_bars": int(mdur),
-        }
+    results: list[dict | None] = [None] * m
 
-    if workers == 1 or m <= 1:
-        return [_job(k) for k in range(m)]
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        return list(ex.map(_job, range(m)))
+    def _do_chunk(c0: int, c1: int):
+        lbits, sbits = bitsets_symmetric(feat, thrs_eff[c0:c1])
+        out = []
+        for kk in range(c1 - c0):
+            k = c0 + kk
+            day_eq, pnls, nt, mdd, mdur = simulate_fast_bits_nb(
+                o, h, l, c, lbits[kk], sbits[kk], xl_bits, xs_bits, de,
+                hi_max, lo_min, bs, float(contracts), sls[k], tps[k],
+                float(fees_frac), float(slip_frac), float(init_cash),
+            )
+            out.append({
+                "threshold": thrs[k],
+                "day_eq": day_eq,
+                "pnls": pnls,
+                "n_trades": int(nt),
+                "max_drawdown_pct": float(mdd),
+                "max_drawdown_duration_bars": int(mdur),
+            })
+        return out
+
+    chunks = [(c0, min(m, c0 + chunk)) for c0 in range(0, m, chunk)]
+    if workers == 1 or len(chunks) <= 1:
+        for c0, c1 in chunks:
+            res = _do_chunk(c0, c1)
+            for kk, r in enumerate(res):
+                results[c0 + kk] = r
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers, len(chunks))) as ex:
+            futs = [(c0, ex.submit(_do_chunk, c0, c1)) for c0, c1 in chunks]
+        for c0, fut in futs:
+            res = fut.result()
+            for kk, r in enumerate(res):
+                results[c0 + kk] = r
+    return results

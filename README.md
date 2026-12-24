@@ -20,6 +20,12 @@ structure of the problem:
   `scan_lt`, `scan_symmetric`, `prepare_signals_fast`), generated in a single
   fused numba pass with no boolean temp arrays. `float32` features halve the
   memory traffic.
+* **Bitset signals + chunked vectorised scans** — `sweep_thresholds` groups
+  thresholds into chunks, reads cache-sized feature blocks once per chunk and
+  compares against every threshold with threshold-major numpy broadcasting,
+  packing results to `uint64` bitsets (`bitsets_symmetric`, `to_bits`), which
+  the kernel consumes via word-level bit scans (`simulate_fast_bits_nb`). No
+  dense index lists and no per-bar order-keeping scan are needed.
 * **Event-sparse in-market loop** — while flat the engine jumps straight to the
   next entry signal; while in a position it jumps between *events* (a barrier
   touched or an exit signal) using per-block high/low summaries
@@ -93,7 +99,10 @@ results = kbt.sweep_thresholds(
 
 Low-level primitives are exported too: `scan_gt`, `scan_lt`, `scan_symmetric`,
 `prepare_signals_fast`, `prepare_blocks`, `simulate_fast_nb`,
-`run_threshold_nb`. The reference implementation (`simulate`,
+`simulate_fast_bits_nb`, `to_bits`, `bits_from_indices`, `bitsets_symmetric`,
+`run_threshold_nb`. For `float32` features the threshold is rounded to
+`float32` before comparison so the result is exactly reproducible against the
+reference with the same rounded threshold value. The reference implementation (`simulate`,
 `simulate_sparse_nb`, which records the in-market equity path) remains
 available for parity tests.
 
@@ -105,8 +114,8 @@ Intel i7-5500U (2 cores / 4 threads), Linux, Python 3.13, numba 0.68:
 
 | workload | workers=1 | workers=4 |
 |---|---|---|
-| threshold sweep (scan + simulate + drawdown) | ~10 ms/config* | ~2.9 ms/config* |
-| **10,000 configs × 4M bars, end-to-end** | — | **31 s** |
+| threshold sweep (optimised, chunked bitsets) | ~10 ms/config* | **~2.8 ms/config*** |
+| **10,000 configs × 4M bars, end-to-end** | — | **~28 s** |
 | worst case: signal on every bar (~1.1M trades/config) | ~305 ms/config | ~132 ms/config |
 
 \* average across the full threshold range. The threshold scan is memory-bound
@@ -134,6 +143,7 @@ Reference points measured on the same class of workload:
 - [x] fused numba sparse signal scans (float32/float64)
 - [x] block-summary barrier jumps + in-kernel drawdown
 - [x] parallel threshold sweep (`workers`)
+- [x] bitset signals + chunked vectorised threshold scans
 - [x] orderflow Stage 1 integration (replaces vectorbt)
 - [ ] tests as a pytest suite, CI
 - [ ] general rule-expression scanner (arbitrary boolean rules, not only thresholds)

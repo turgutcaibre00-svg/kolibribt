@@ -51,7 +51,8 @@ def test_sweep_matches_simulate_fast():
         day_end = np.append(day_end, n - 1)
     xl = kbt.scan_lt(f, 0.0)
     xs = kbt.scan_gt(f, 0.0)
-    thrs = [0.2, 0.6, 1.0, 1.4]
+    # float32 features: thresholds are rounded to float32 for exact parity
+    thrs = [float(np.float32(x)) for x in (0.2, 0.6, 1.0, 1.4)]
     res = kbt.sweep_thresholds(
         f.astype(np.float32), thrs, exit_long_bars=xl, exit_short_bars=xs,
         open_=o, high=h, low=l, close=c, day_end=day_end,
