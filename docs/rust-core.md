@@ -18,7 +18,7 @@ C ABI shared library (`kolibribt/_native/libkolibribt_core.so|dylib|dll`).
 | `rust/src/strategy.rs` | single-symbol Strategy run: rule strings -> bitsets -> advanced kernel (C ABI, Rust-managed result buffers) |
 | `rust/src/rules.rs` | safe rule DSL parser/validator/evaluator (float64 arrays, functions/indicators, bitset output) |
 | `rust/src/options.rs` | Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, multi-leg options backtester |
-| `rust/src/bin/kolibri_rs.rs` | pure-Rust CLI benchmark binary (`kolibri_rs bench`) |
+| `rust/src/bin/kolibri_rs.rs` | pure-Rust CLI: `bench`, `run <csv> <spec.json>`, `sweep <csv> <spec.json>` |
 
 Python dispatch is controlled by `KOLIBRIBT_BACKEND=auto|rust|numba`
 (default `auto`: Rust if the native library exists, otherwise Numba fallback).

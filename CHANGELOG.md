@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.0
+- Pure-Rust CLI strategy execution: `kolibri_rs run <bars.csv> <strategy.json> [out.json]`
+  and `kolibri_rs sweep <bars.csv> <strategy.json> [out.json]` (rule strings,
+  params, risk/fees/slippage, day-end equity, trades summary, JSON output).
+  Python API is now optional compatibility layer; server can run Rust binary only.
+- Rust strategy runner (`kbt_strategy_run`) is the shared engine for CLI and
+  thin Python bindings; full pipeline can run without Python.
+
 ## 0.11.13
 - Binary IO format (`io_bin.rs`): header JSON (tiny) + raw contiguous f64/i64
   column bytes; CSV / Parquet / Feather Rust readers now return binary tables
