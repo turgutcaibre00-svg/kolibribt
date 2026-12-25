@@ -1477,12 +1477,28 @@ def from_signals(
     sx = kbt.to_bits(np.asarray(short_exit, dtype=np.bool_).reshape(-1))
     blocks = kbt.prepare_blocks(h, l)
     de = np.ascontiguousarray(np.asarray(day_end, dtype=np.int64).reshape(-1))
-    day_eq, pnls, nt, mdd, mdur = kbt.simulate_fast_bits_nb(
-        o, h, l, c, le & ~se, se & ~le, lx, sx, de,
-        blocks[0], blocks[1], blocks[2],
-        float(contracts), float(sl_stop or 0.0), float(tp_stop or 0.0),
-        float(fees_frac), float(slip_frac), float(init_cash),
-    )
+    if _rust.backend() == "rust":
+        rr = _rust.simulate_fast_bits(
+            open_=o, high=h, low=l, close=c,
+            long_bits=le & ~se, short_bits=se & ~le,
+            exit_long_bits=lx, exit_short_bits=sx,
+            day_end=de, blocks=blocks,
+            contracts=float(contracts), sl_stop=float(sl_stop or 0.0),
+            tp_stop=float(tp_stop or 0.0), fees_frac=float(fees_frac),
+            slip_frac=float(slip_frac), init_cash=float(init_cash),
+        )
+        day_eq = rr["day_eq"]
+        pnls = rr["pnls"]
+        nt = rr["n_trades"]
+        mdd = rr["max_drawdown_pct"]
+        mdur = rr["max_drawdown_duration_bars"]
+    else:
+        day_eq, pnls, nt, mdd, mdur = kbt.simulate_fast_bits_nb(
+            o, h, l, c, le & ~se, se & ~le, lx, sx, de,
+            blocks[0], blocks[1], blocks[2],
+            float(contracts), float(sl_stop or 0.0), float(tp_stop or 0.0),
+            float(fees_frac), float(slip_frac), float(init_cash),
+        )
     return Result(
         name=name,
         params={},

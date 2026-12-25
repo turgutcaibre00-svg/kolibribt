@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.8
+- Strategy `from_signals` dispatches its fast bit kernel to the Rust core
+  (`kbt_simulate_fast_bits`) when backend=rust; numba fallback retained.
+- Phase 0 golden baseline + strategy migration plan committed; next phases port
+  StrategySpec/Run/Sweep/WalkForward orchestration to Rust.
+
 ## 0.11.7
 - Feather/Arrow-IPC Rust reader enabled with arrow-ipc lz4 feature; `io._read_table`
   dispatches parquet/feather/arrow/ipc to Rust with pandas fallback; parity test
