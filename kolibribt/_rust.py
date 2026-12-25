@@ -123,6 +123,21 @@ def _configure(lib: ctypes.CDLL) -> None:
     lib.kbt_sweep_copy_pnls.restype = sz
     lib.kbt_sweep_free.argtypes = [vp]
     lib.kbt_sweep_free.restype = None
+    if hasattr(lib, "kbt_simulate_advanced"):
+        adv_args = [
+            vp, vp, vp, vp, sz,           # prices + n
+            vp, vp, vp, vp, sz,           # bitsets + n_words
+            vp, sz,                       # day_end, nd
+            f64, f64, f64, f64, f64, f64,  # contracts..init_cash
+            f64, f64, i64,                # trail, be, max_bars
+            ctypes.c_int32, f64,          # sizing_mode, size_value
+            ctypes.c_int32, f64, i64,     # order_type, offset, ttl
+            f64, f64,                     # partial, tp2
+            ctypes.c_int32, sz,           # record, max_trades
+            vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp,  # outputs
+        ]
+        lib.kbt_simulate_advanced.argtypes = adv_args
+        lib.kbt_simulate_advanced.restype = None
 
 
 def available() -> bool:
@@ -401,3 +416,107 @@ def sweep_thresholds(
     finally:
         lib.kbt_sweep_free(handle)
     return results
+
+
+def simulate_advanced(
+    *,
+    open_: np.ndarray,
+    high: np.ndarray,
+    low: np.ndarray,
+    close: np.ndarray,
+    long_bits: np.ndarray,
+    short_bits: np.ndarray,
+    exit_long_bits: np.ndarray,
+    exit_short_bits: np.ndarray,
+    day_end: np.ndarray,
+    contracts: float = 1.0,
+    sl_stop: float = 0.0,
+    tp_stop: float = 0.0,
+    fees_frac: float = 0.0,
+    slip_frac: float = 0.0,
+    init_cash: float = 100_000.0,
+    trail_frac: float = 0.0,
+    be_trigger_frac: float = 0.0,
+    max_bars: int = 0,
+    sizing_mode: str = "fixed",
+    size_value: float | None = None,
+    entry_order_type: str = "market",
+    entry_offset_frac: float = 0.0,
+    entry_ttl_bars: int = 1,
+    partial_frac: float = 0.0,
+    tp2_frac: float = 0.0,
+    record_trades: bool = True,
+) -> dict[str, Any]:
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_simulate_advanced"):
+        raise RuntimeError("Rust library without advanced kernel")
+    o = np.ascontiguousarray(np.asarray(open_, dtype=np.float64).reshape(-1))
+    h = np.ascontiguousarray(np.asarray(high, dtype=np.float64).reshape(-1))
+    l = np.ascontiguousarray(np.asarray(low, dtype=np.float64).reshape(-1))
+    c = np.ascontiguousarray(np.asarray(close, dtype=np.float64).reshape(-1))
+    n = c.shape[0]
+    de = np.ascontiguousarray(np.asarray(day_end, dtype=np.int64).reshape(-1))
+    nd = de.shape[0]
+    lb = _u64_contig(long_bits)
+    sb = _u64_contig(short_bits)
+    xlb = _u64_contig(exit_long_bits)
+    xsb = _u64_contig(exit_short_bits)
+    n_words = lb.shape[0]
+    mode_map = {"fixed": 0, "risk": 1, "notional": 2, "leverage": 3}
+    order_map = {"market": 0, "limit": 1, "stop": 2}
+    if sizing_mode not in mode_map:
+        raise ValueError(f"unknown sizing_mode {sizing_mode!r}")
+    if entry_order_type not in order_map:
+        raise ValueError(f"unknown entry_order_type {entry_order_type!r}")
+    if size_value is None:
+        size_value = float(contracts)
+    entries = _cnt_bits(lb) + _cnt_bits(sb)
+    max_trades = max(2, entries * (2 if partial_frac > 0.0 else 1) + 2)
+    day_eq = np.empty(nd, dtype=np.float64)
+    pnls = np.empty(max_trades, dtype=np.float64)
+    tr_entry = np.empty(max_trades, dtype=np.int64)
+    tr_exit = np.empty(max_trades, dtype=np.int64)
+    tr_epx = np.empty(max_trades, dtype=np.float64)
+    tr_xpx = np.empty(max_trades, dtype=np.float64)
+    tr_side = np.empty(max_trades, dtype=np.int32)
+    tr_reason = np.empty(max_trades, dtype=np.int32)
+    nt = ctypes.c_int64(0)
+    dd = ctypes.c_double(0.0)
+    dur = ctypes.c_int64(0)
+    lib.kbt_simulate_advanced(
+        o.ctypes.data, h.ctypes.data, l.ctypes.data, c.ctypes.data, n,
+        lb.ctypes.data, sb.ctypes.data, xlb.ctypes.data, xsb.ctypes.data, n_words,
+        de.ctypes.data, nd,
+        float(contracts), float(sl_stop), float(tp_stop), float(fees_frac),
+        float(slip_frac), float(init_cash),
+        float(trail_frac), float(be_trigger_frac), int(max_bars),
+        int(mode_map[sizing_mode]), float(size_value),
+        int(order_map[entry_order_type]), float(entry_offset_frac), int(entry_ttl_bars),
+        float(partial_frac), float(tp2_frac),
+        1 if record_trades else 0, int(max_trades),
+        day_eq.ctypes.data, pnls.ctypes.data, tr_entry.ctypes.data, tr_exit.ctypes.data,
+        tr_epx.ctypes.data, tr_xpx.ctypes.data, tr_side.ctypes.data, tr_reason.ctypes.data,
+        ctypes.byref(nt), ctypes.byref(dd), ctypes.byref(dur),
+    )
+    k = int(nt.value)
+    if record_trades:
+        return {
+            "day_eq": day_eq,
+            "pnls": pnls[:k].copy(),
+            "entry_idx": tr_entry[:k].copy(),
+            "exit_idx": tr_exit[:k].copy(),
+            "entry_price": tr_epx[:k].copy(),
+            "exit_price": tr_xpx[:k].copy(),
+            "side": tr_side[:k].astype(np.int8),
+            "reason": tr_reason[:k].astype(np.int8),
+            "n_trades": k,
+            "max_drawdown_pct": float(dd.value),
+            "max_drawdown_duration_bars": int(dur.value),
+        }
+    return {
+        "day_eq": day_eq,
+        "pnls": pnls[:k].copy(),
+        "n_trades": k,
+        "max_drawdown_pct": float(dd.value),
+        "max_drawdown_duration_bars": int(dur.value),
+    }

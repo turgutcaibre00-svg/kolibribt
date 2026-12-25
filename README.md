@@ -258,7 +258,9 @@ Measured on i7-5500U (2c/4t), 10,000 thresholds x 4,000,000 1s bars, 4 workers:
 | **Rust (AVX2 + Rust thread pool)** | **14.0 s** | **1.40** (~1.6x faster) |
 | Rust, 1 thread | 28.5 s | 2.85 |
 
-Exact parity with the numba kernels is covered by `tests/test_rust.py`
+The advanced kernel (trade log, trailing/breakeven, time exit, sizing modes,
+limit/stop entries, partial take-profit) is ported to Rust as well and selected
+automatically by `Strategy.run`. Exact parity with the numba kernels is covered by `tests/test_rust.py`
 (bit-exact scan, day_eq, PnLs, drawdown and sweep results; also Strategy fast
 path with the Rust backend).
 

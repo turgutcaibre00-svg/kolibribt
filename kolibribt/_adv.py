@@ -526,6 +526,21 @@ def simulate_advanced(
     record_trades: bool = True,
 ) -> dict[str, Any]:
     """Run the advanced kernel; returns dict with day_eq, pnls, trade records, DD."""
+    from . import _rust
+
+    if _rust.backend() == "rust":
+        return _rust.simulate_advanced(
+            open_=open_, high=high, low=low, close=close,
+            long_bits=long_bits, short_bits=short_bits,
+            exit_long_bits=exit_long_bits, exit_short_bits=exit_short_bits,
+            day_end=day_end, contracts=contracts, sl_stop=sl_stop, tp_stop=tp_stop,
+            fees_frac=fees_frac, slip_frac=slip_frac, init_cash=init_cash,
+            trail_frac=trail_frac, be_trigger_frac=be_trigger_frac, max_bars=max_bars,
+            sizing_mode=sizing_mode, size_value=size_value,
+            entry_order_type=entry_order_type, entry_offset_frac=entry_offset_frac,
+            entry_ttl_bars=entry_ttl_bars, partial_frac=partial_frac,
+            tp2_frac=tp2_frac, record_trades=record_trades,
+        )
     o = np.ascontiguousarray(np.asarray(open_, dtype=np.float64).reshape(-1))
     h = np.ascontiguousarray(np.asarray(high, dtype=np.float64).reshape(-1))
     l = np.ascontiguousarray(np.asarray(low, dtype=np.float64).reshape(-1))

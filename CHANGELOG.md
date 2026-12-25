@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0
+- Full Rust coverage of the advanced kernel: `kbt_simulate_advanced` in
+  `rust/src/lib.rs` (trade log, trailing stop, breakeven, time exit, sizing
+  modes, limit/stop entry orders, partial take-profit) with exact parity to the
+  numba implementation across all feature combinations.
+- `_rust.simulate_advanced` + dispatch in `_adv.simulate_advanced` (backend
+  auto/rust/numba); `Strategy.run` with advanced features now uses Rust when
+  available.
+- Tests: `test_rust_advanced_matches_numba` (trades/day_eq/PnLs/trade-log
+  fields). 22 passed; parity 200/200.
+- Bench: fast batch sweep still 14.0 s vs 22.3 s numba (10k x 4M bars, 4
+  threads). Advanced kernel parity timing is equal (~14.8 ms/run); advanced
+  sweep 100 cfgs 13.5 s vs 15.3 s (rule evaluation dominates).
+
 ## 0.6.0
 - Native Rust core (`rust/`, ctypes C ABI, no pyo3/wgpu deps): bitset simulator,
   AVX2 symmetric feature scans (f32/f64), parallel batch threshold sweep with
