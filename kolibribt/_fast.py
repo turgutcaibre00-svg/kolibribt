@@ -1344,6 +1344,7 @@ def sweep_thresholds(
     init_cash: float = 100_000.0,
     workers: int | None = None,
     chunk_size: int = 16,
+    on_result=None,
 ) -> list[dict]:
     """Parallel ``feature > thr / feature < -thr`` sweep over ``thresholds``.
 
@@ -1353,6 +1354,21 @@ def sweep_thresholds(
     the bitset kernel for every threshold in the chunk. Results keep input
     threshold order.
     """
+    from . import _rust
+
+    if _rust.backend() == "rust":
+        res = _rust.sweep_thresholds(
+            feature, thresholds, exit_long_bars=exit_long_bars,
+            exit_short_bars=exit_short_bars, open_=open_, high=high, low=low,
+            close=close, day_end=day_end, blocks=blocks, contracts=contracts,
+            sl_stop=sl_stop, tp_stop=tp_stop, fees_frac=fees_frac,
+            slip_frac=slip_frac, init_cash=init_cash, workers=workers,
+            chunk_size=chunk_size,
+        )
+        if on_result is not None:
+            for r in res:
+                on_result(r)
+        return res
     feat = np.ascontiguousarray(np.asarray(feature).reshape(-1))
     o, h, l, c, de, hi_max, lo_min, bs = _prep_data(open_, high, low, close, day_end, blocks)
     n = c.shape[0]
@@ -1428,4 +1444,7 @@ def sweep_thresholds(
             res = fut.result()
             for kk, r in enumerate(res):
                 results[c0 + kk] = r
+    if on_result is not None:
+        for r in results:
+            on_result(r)
     return results

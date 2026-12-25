@@ -238,6 +238,30 @@ What is included:
 
 See `examples/` (quickstart, sweep, validation, report) and `docs/` for details.
 
+## Native Rust backend (0.6)
+
+A Rust core lives in `rust/` (cdylib with a C ABI, loaded via `ctypes`; no pyo3
+or other crates needed). It implements the bitset simulator, AVX2 symmetric
+feature scans and a Rust-side parallel batch threshold sweep.
+
+```bash
+bash rust/build.sh          # cargo build --release, copies lib into kolibribt/_native/
+KOLIBRIBT_BACKEND=auto      # auto | rust | numba  (auto uses rust if the lib exists)
+python benchmarks/bench_rust_vs_numba.py 10000
+```
+
+Measured on i7-5500U (2c/4t), 10,000 thresholds x 4,000,000 1s bars, 4 workers:
+
+| backend | time | ms/config |
+|---|---|---|
+| numba | 22.3 s | 2.23 |
+| **Rust (AVX2 + Rust thread pool)** | **14.0 s** | **1.40** (~1.6x faster) |
+| Rust, 1 thread | 28.5 s | 2.85 |
+
+Exact parity with the numba kernels is covered by `tests/test_rust.py`
+(bit-exact scan, day_eq, PnLs, drawdown and sweep results; also Strategy fast
+path with the Rust backend).
+
 ## Status
 
 - [x] reference simulator + parity (daily equity, PnLs, drawdown, duration)

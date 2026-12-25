@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+- Native Rust core (`rust/`, ctypes C ABI, no pyo3/wgpu deps): bitset simulator,
+  AVX2 symmetric feature scans (f32/f64), parallel batch threshold sweep with
+  Rust-side thread pool, parity with the numba kernels (tests/test_rust.py).
+- Backend selection: `KOLIBRIBT_BACKEND=auto|rust|numba` (default auto: Rust when
+  `kolibribt/_native/libkolibribt_core.so|dylib|dll` exists, else numba);
+  build with `bash rust/build.sh`.
+- `sweep_thresholds(..., on_result=callback)` streaming callback (exact, both
+  backends).
+- Bench (i7-5500U, 4 threads, 10k configs x 4M 1s bars): numba 22.3 s,
+  Rust 14.0 s (~1.6x faster; ~1.40 ms/config). Parity first 20 exact.
+
 ## 0.5.0
 - Limit/stop entry orders: `Strategy.entry_orders("limit"|"stop", pct=/ticks=/fraction=, ttl_bars=)`
   (gap-aware fills, limit without slippage, stop with slippage, order TTL in bars).

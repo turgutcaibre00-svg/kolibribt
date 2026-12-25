@@ -23,7 +23,7 @@ from ._adv import simulate_advanced, simulate_advanced_nb
 from .strategy import Strategy, Result, SweepResult, WalkForwardResult, from_signals
 from . import metrics, validation, io, report, plotting
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 __all__ = [
     "prepare_signals",
     "simulate",

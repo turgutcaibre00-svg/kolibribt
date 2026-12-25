@@ -16,6 +16,7 @@ from . import metrics as _metrics
 from . import validation as _val
 from .rules import CompiledExpression, RuleError, compile_expression
 from ._adv import simulate_advanced
+from . import _rust
 
 REASON_LABELS = {1: "stop", 2: "take_profit", 3: "signal", 4: "time", 5: "end_of_data", 6: "take_profit_partial"}
 
@@ -942,26 +943,42 @@ class Strategy:
                 }
         else:
             hi, lo, bs = ctx["blocks"]
-            day_eq_usd, pnls, nt, mdd, mdur = kbt.simulate_fast_bits_nb(
-                fr["open"],
-                fr["high"],
-                fr["low"],
-                fr["close"],
-                e_long,
-                e_short,
-                bits["long_exit"],
-                bits["short_exit"],
-                ctx["day_end"],
-                hi,
-                lo,
-                bs,
-                float(self.contracts),
-                float(sl),
-                float(tp),
-                float(fee_frac),
-                float(slip_frac),
-                float(self.init_cash),
-            )
+            if _rust.backend() == "rust":
+                rr = _rust.simulate_fast_bits(
+                    open_=fr["open"], high=fr["high"], low=fr["low"], close=fr["close"],
+                    long_bits=e_long, short_bits=e_short,
+                    exit_long_bits=bits["long_exit"], exit_short_bits=bits["short_exit"],
+                    day_end=ctx["day_end"], blocks=(hi, lo, bs),
+                    contracts=float(self.contracts), sl_stop=float(sl), tp_stop=float(tp),
+                    fees_frac=float(fee_frac), slip_frac=float(slip_frac),
+                    init_cash=float(self.init_cash),
+                )
+                day_eq_usd = rr["day_eq"]
+                pnls = rr["pnls"]
+                nt = rr["n_trades"]
+                mdd = rr["max_drawdown_pct"]
+                mdur = rr["max_drawdown_duration_bars"]
+            else:
+                day_eq_usd, pnls, nt, mdd, mdur = kbt.simulate_fast_bits_nb(
+                    fr["open"],
+                    fr["high"],
+                    fr["low"],
+                    fr["close"],
+                    e_long,
+                    e_short,
+                    bits["long_exit"],
+                    bits["short_exit"],
+                    ctx["day_end"],
+                    hi,
+                    lo,
+                    bs,
+                    float(self.contracts),
+                    float(sl),
+                    float(tp),
+                    float(fee_frac),
+                    float(slip_frac),
+                    float(self.init_cash),
+                )
             trade_arrays = None
         return Result(
             name=name or self.name,
