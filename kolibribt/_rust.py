@@ -210,6 +210,31 @@ def _configure(lib: ctypes.CDLL) -> None:
             getattr(lib, _name).restype = None
 
 
+def io_csv_available() -> bool:
+    lib = load_library()
+    return lib is not None and hasattr(lib, "kbt_io_csv_to_json")
+
+
+def io_csv_to_json(path: str) -> str:
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_io_csv_to_json"):
+        raise RuntimeError("Rust CSV IO unavailable")
+    if not getattr(lib, "_kbt_io_cfg", False):
+        lib.kbt_io_csv_to_json.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+        lib.kbt_io_csv_to_json.restype = ctypes.c_int
+        lib._kbt_io_cfg = True
+    pb = str(path).encode("utf-8")
+    need = ctypes.c_size_t(0)
+    rc = lib.kbt_io_csv_to_json(pb, 0, 0, ctypes.byref(need))
+    if rc not in (0, 2):
+        raise ValueError(f"Rust CSV parse failed (code {rc})")
+    buf = ctypes.create_string_buffer(int(need.value))
+    rc = lib.kbt_io_csv_to_json(pb, buf, int(need.value), ctypes.byref(need))
+    if rc != 0:
+        raise ValueError(f"Rust CSV parse failed (code {rc})")
+    return buf.raw[: int(need.value)].decode("utf-8")
+
+
 def validation_available() -> bool:
     lib = load_library()
     return lib is not None and hasattr(lib, "kbt_val_dsr")

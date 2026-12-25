@@ -10,8 +10,11 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Iterable
+import json
 
 import numpy as np
+
+from . import _rust
 
 __all__ = [
     "load_csv",
@@ -76,9 +79,25 @@ def to_frame(data: Any) -> dict[str, np.ndarray]:
     return frame
 
 
+def _use_rust_io() -> bool:
+    return _rust.backend() == "rust" and _rust.io_csv_available()
+
+
 def _read_table(path: str | Path, *, format: str | None = None, columns: Iterable[str] | None = None) -> dict[str, Any]:
     p = Path(path)
     fmt = (format or p.suffix.lstrip(".")).lower()
+    if fmt == "csv" and _use_rust_io():
+        raw = json.loads(_rust.io_csv_to_json(str(p)))
+        if columns is not None:
+            want = set(dict.fromkeys(list(columns)))
+            raw = {k: v for k, v in raw.items() if k in want}
+        out: dict[str, Any] = {}
+        for k, v in raw.items():
+            if str(k).lower() in _TS_NAMES:
+                out["ts_event"] = np.asarray([0 if x is None else x for x in v], dtype=np.int64)
+            else:
+                out[str(k)] = np.asarray([np.nan if x is None else x for x in v], dtype=np.float64)
+        return out
     try:
         import pandas as pd
     except ImportError as exc:  # pragma: no cover

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.5
+- Pure-Rust CSV reader (`rust/src/io_csv.rs`) returning column arrays as JSON;
+  `io.load_csv` dispatches to Rust (Parquet/Arrow still pandas). Rust-vs-pandas
+  CSV parity test. Rust unit tests 10 passed.
+- Remaining non-visual Python: Parquet/Arrow IO and Strategy/sweep/walk-forward
+  orchestration.
+
 ## 0.11.4
 - Pure-Rust validation core (`rust/src/validation.rs`): expected max Sharpe,
   deflated Sharpe ratio, PBO/CSCV, circular block-bootstrap Monte Carlo.

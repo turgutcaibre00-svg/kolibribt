@@ -206,3 +206,29 @@ def test_tick_l2_dataframe_helpers(tmp_path):
     l2_df.to_parquet(path2, index=False)
     d2 = kbt.load_l2(path2)
     np.testing.assert_allclose(d2["bid_sz"], d["bid_sz"])
+
+
+def test_io_csv_rust_matches(tmp_path):
+    import kolibribt.io as kio
+    from kolibribt import _rust
+    pandas = pytest.importorskip("pandas")
+    p = tmp_path / "bars.csv"
+    pandas.DataFrame({
+        "ts_event": [1_700_000_000_000_000_000, 1_700_000_001_000_000_000],
+        "open": [100.0, 100.5], "high": [101.0, 101.5], "low": [99.5, 100.0],
+        "close": [100.5, 101.0], "feat": [0.1, 0.2],
+    }).to_csv(p, index=False)
+    if not (_rust.available() and _rust.io_csv_available()):
+        pytest.skip("Rust CSV IO unavailable")
+    old = _rust._BACKEND
+    try:
+        _rust.set_backend("rust")
+        fr = kio.load_csv(p)
+        _rust.set_backend("numba")
+        fn = kio.load_csv(p)
+    finally:
+        _rust.set_backend(old)
+    assert set(fr) == set(fn)
+    for k in fr:
+        np.testing.assert_allclose(fr[k], fn[k], rtol=1e-12, atol=1e-12, equal_nan=True)
+        assert fr[k].dtype == fn[k].dtype

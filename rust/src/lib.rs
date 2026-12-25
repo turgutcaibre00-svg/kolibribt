@@ -9,6 +9,7 @@ pub mod indicators;
 pub mod rules;
 pub mod metrics;
 pub mod validation;
+pub mod io_csv;
 
 #[inline(always)]
 fn next_set_bit(bits: &[u64], n: usize, start: usize) -> usize {
