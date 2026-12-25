@@ -6,7 +6,8 @@ parameter sets over millions of one-second bars in seconds.
 
 **Highlights**
 
-- numba and native Rust cores (same semantics, bit-exact parity tests)
+- **full Rust compute core** for bars, tick/L2 orderflow and options (same
+  semantics, bit-exact / golden-trace parity tests) + optional Numba fallback
 - RS/TP/SL style bar strategies, limit/stop entries, partial take-profit,
   trailing/breakeven, time exits, position-sizing modes
 - safe rule DSL compiled to numba (or fused directly to bitsets)

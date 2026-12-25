@@ -40,6 +40,8 @@ from typing import Any, Iterable
 import numpy as np
 from numba import njit
 
+from . import _rust
+
 __all__ = [
     "microprice",
     "order_book_imbalance",
@@ -248,6 +250,10 @@ def _same_len(*arrays: np.ndarray) -> None:
             raise ValueError("all input arrays must have the same length")
 
 
+def _use_rust() -> bool:
+    return _rust.backend() == "rust" and _rust.tick_opt_available()
+
+
 def microprice(bid: Any, ask: Any, bid_size: Any, ask_size: Any) -> np.ndarray:
     """Size-weighted microprice ``(bid*ask_size + ask*bid_size)/(bid_size+ask_size)``."""
     b = _as_1d(bid, "bid")
@@ -255,6 +261,8 @@ def microprice(bid: Any, ask: Any, bid_size: Any, ask_size: Any) -> np.ndarray:
     bs = _as_1d(bid_size, "bid_size")
     az = _as_1d(ask_size, "ask_size")
     _same_len(b, a, bs, az)
+    if _use_rust():
+        return _rust.tick_microprice(b, a, bs, az)
     return _microprice_nb(b, a, bs, az)
 
 
@@ -263,6 +271,8 @@ def order_book_imbalance(bid_size: Any, ask_size: Any) -> np.ndarray:
     bs = _as_1d(bid_size, "bid_size")
     az = _as_1d(ask_size, "ask_size")
     _same_len(bs, az)
+    if _use_rust():
+        return _rust.tick_obi(bs, az)
     return _imbalance_nb(bs, az)
 
 
@@ -276,7 +286,11 @@ def depth_imbalance(bid_sizes: Any, ask_sizes: Any) -> np.ndarray:
         az = az[:, None]
     if bs.shape != az.shape or bs.ndim != 2:
         raise ValueError("bid_sizes and ask_sizes must have the same (n, levels) shape")
-    return _depth_imbalance_nb(np.ascontiguousarray(bs), np.ascontiguousarray(az))
+    bs = np.ascontiguousarray(bs)
+    az = np.ascontiguousarray(az)
+    if _use_rust():
+        return _rust.tick_depth_imbalance(bs, az)
+    return _depth_imbalance_nb(bs, az)
 
 
 def order_flow_imbalance(bid: Any, ask: Any, bid_size: Any, ask_size: Any) -> np.ndarray:
@@ -286,6 +300,8 @@ def order_flow_imbalance(bid: Any, ask: Any, bid_size: Any, ask_size: Any) -> np
     bs = _as_1d(bid_size, "bid_size")
     az = _as_1d(ask_size, "ask_size")
     _same_len(b, a, bs, az)
+    if _use_rust():
+        return _rust.tick_ofi(b, a, bs, az)
     return _ofi_nb(b, a, bs, az)
 
 
@@ -302,6 +318,8 @@ def trade_flow_imbalance(
     _same_len(sz, side)
     if int(window) < 1:
         raise ValueError("window must be >= 1")
+    if _use_rust():
+        return _rust.tick_trade_flow_imbalance(sz, side, int(window))
     return _trade_flow_imbalance_nb(sz, side, int(window))
 
 
@@ -310,6 +328,8 @@ def trade_delta(trade_size: Any, trade_side: Any) -> np.ndarray:
     sz = _as_1d(trade_size, "trade_size")
     side = _as_1d(trade_side, "trade_side")
     _same_len(sz, side)
+    if _use_rust():
+        return _rust.tick_trade_delta(sz, side)
     return _trade_delta_nb(sz, side)
 
 
@@ -317,6 +337,8 @@ def spread_ticks(bid: Any, ask: Any, tick_size: float = 0.25) -> np.ndarray:
     b = _as_1d(bid, "bid")
     a = _as_1d(ask, "ask")
     _same_len(b, a)
+    if _use_rust():
+        return _rust.tick_spread_ticks(b, a, float(tick_size))
     return _spread_ticks_nb(b, a, float(tick_size))
 
 
@@ -337,6 +359,8 @@ def depth_vwap(
     buy = str(side).lower() in ("buy", "bid_ask_buy", "long", "ask")
     px = apx if buy else bpx
     sz = asz if buy else bsz
+    if _use_rust():
+        return _rust.tick_depth_vwap(px, sz, n, bpx.shape[1], float(contracts), buy)
     for i in range(n):
         p, f = _depth_vwap_nb(px, sz, i, float(contracts))
         out_px[i] = p
@@ -690,39 +714,65 @@ def _run_simulation(
     tg = max(0.0, float(target_ticks)) if target_ticks is not None else 0.0
     de = _normalize_day_end(day_end, n, timestamps)
     max_trades = n // 2 + 4
-    out_pnls = np.empty(max_trades, dtype=np.float64)
-    out_entry_idx = np.empty(max_trades, dtype=np.int64)
-    out_exit_idx = np.empty(max_trades, dtype=np.int64)
-    out_side = np.empty(max_trades, dtype=np.int64)
-    out_reason = np.empty(max_trades, dtype=np.int64)
-    out_entry_px = np.empty(max_trades, dtype=np.float64)
-    out_exit_px = np.empty(max_trades, dtype=np.float64)
-    out_day_eq = np.empty(len(de), dtype=np.float64)
-    nt, mdd, mdur = _simulate_quotes_nb(
-        bpx, bsz, apx, asz, le, lx, se, sx, de,
-        float(tick_size), float(contracts), st, tg, int(slippage_ticks),
-        int(latency_events), float(fee_per_side_usd), float(multiplier),
-        float(init_cash), out_day_eq, out_pnls, out_entry_idx, out_exit_idx,
-        out_side, out_reason, out_entry_px, out_exit_px,
-    )
+    if _use_rust():
+        out = _rust.tick_simulate_quotes(
+            bpx, bsz, apx, asz, n, bpx.shape[1], le, lx, se, sx, de,
+            float(tick_size), float(contracts), st, tg, int(slippage_ticks),
+            int(latency_events), float(fee_per_side_usd), float(multiplier),
+            float(init_cash),
+        )
+        nt = out["n_trades"]
+        mdd = out["max_drawdown_pct"]
+        mdur = out["max_drawdown_duration_bars"]
+        out_day_eq = out["day_eq"]
+        out_pnls = out["pnls"]
+        out_entry_idx = out["entry_idx"]
+        out_exit_idx = out["exit_idx"]
+        out_side = out["side"]
+        out_reason = out["reason"]
+        out_entry_px = out["entry_price"]
+        out_exit_px = out["exit_price"]
+    else:
+        out_pnls = np.empty(max_trades, dtype=np.float64)
+        out_entry_idx = np.empty(max_trades, dtype=np.int64)
+        out_exit_idx = np.empty(max_trades, dtype=np.int64)
+        out_side = np.empty(max_trades, dtype=np.int64)
+        out_reason = np.empty(max_trades, dtype=np.int64)
+        out_entry_px = np.empty(max_trades, dtype=np.float64)
+        out_exit_px = np.empty(max_trades, dtype=np.float64)
+        out_day_eq = np.empty(len(de), dtype=np.float64)
+        nt, mdd, mdur = _simulate_quotes_nb(
+            bpx, bsz, apx, asz, le, lx, se, sx, de,
+            float(tick_size), float(contracts), st, tg, int(slippage_ticks),
+            int(latency_events), float(fee_per_side_usd), float(multiplier),
+            float(init_cash), out_day_eq, out_pnls, out_entry_idx, out_exit_idx,
+            out_side, out_reason, out_entry_px, out_exit_px,
+        )
+        out_pnls = out_pnls[:nt]
+        out_entry_idx = out_entry_idx[:nt]
+        out_exit_idx = out_exit_idx[:nt]
+        out_side = out_side[:nt]
+        out_reason = out_reason[:nt]
+        out_entry_px = out_entry_px[:nt]
+        out_exit_px = out_exit_px[:nt]
     # Make the run inspectable as a normal Result (stats/trades/equity/export)
     res = TickResult(
         name=name,
         params={},
         day_eq=out_day_eq,
-        pnls=out_pnls[:nt],
+        pnls=out_pnls,
         n_trades=nt,
         max_drawdown_pct=mdd,
         max_drawdown_duration_bars=mdur,
         init_cash=float(init_cash),
         n_bars=n,
         trade_arrays={
-            "entry_idx": out_entry_idx[:nt],
-            "exit_idx": out_exit_idx[:nt],
-            "side": out_side[:nt],
-            "reason": out_reason[:nt],
-            "entry_price": out_entry_px[:nt],
-            "exit_price": out_exit_px[:nt],
+            "entry_idx": out_entry_idx,
+            "exit_idx": out_exit_idx,
+            "side": out_side,
+            "reason": out_reason,
+            "entry_price": out_entry_px,
+            "exit_price": out_exit_px,
         },
     )
     res.timestamps = np.asarray(timestamps, dtype=np.int64).reshape(-1) if timestamps is not None else None

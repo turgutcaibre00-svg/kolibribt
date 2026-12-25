@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.11.0
+- **Full Rust compute core**: the native crate now implements every hot engine:
+  bar bitset/advanced/sweep (existing), tick/quote and L2 orderflow features,
+  depth-sweep quote/L2 backtesters, Black-Scholes price/greeks, implied
+  volatility, and the multi-leg options backtester. Python API (`kolibribt.tick`,
+  `kolibribt.options`, `Strategy`) keeps the same signatures and dispatches to
+  Rust automatically (`KOLIBRIBT_BACKEND=auto`); Numba remains an optional
+  fallback (`KOLIBRIBT_BACKEND=numba`).
+- New pure-Rust CLI binary `kolibri_rs` (`cargo run --release --bin kolibri_rs -- bench`)
+  for standalone native benchmarks of tick/L2/options kernels.
+- Golden-trace / parity tests: `tests/test_rust_tick_options_parity.py` compares
+  Rust vs Numba tick/L2 features, simulations, BS/greeks/IV and option backtest;
+  Rust unit tests cover quote simulation, BS parity, IV round-trip and options
+  backtest.
+- Rust Anything (v6.4.0) analysis workflow used for migration triage
+  (`analyze --lang python`); PyO3-less C ABI bridge is already in place for the
+  Python package. RAM/startup profile and deterministic parity remain the gates.
+- Benchmarks (local Debian, Python 3.13): Rust options backtest 100k bars x 4
+  legs 53 ms via Python API (Numba 244 ms, ~4.6x) and 2.0 ms pure Rust; pure
+  Rust 1M BS prices 109 ms, 1M greeks 156 ms, 100k IV 70 ms; tick/L2 Rust and
+  Numba are within ~1.2x (tick sim ~21 ms vs 18 ms per 1M events). Tests: 39 passed
+  on both Rust and Numba backends.
+
 ## 0.10.0
 - Tick/quote and L2 orderflow support (`kolibribt.tick`): numba microprice,
   spread, order-book / depth imbalance, best-level OFI, rolling trade-flow

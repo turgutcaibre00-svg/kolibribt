@@ -304,7 +304,7 @@ Measured locally (Debian, Python 3.13, numba 0.68, deterministic synthetic data)
 Run them with `python benchmarks/bench_tick_l2.py` and
 `python benchmarks/bench_options.py`.
 
-## Native Rust backend (0.6)
+## Native Rust core (0.11)
 
 A Rust core lives in `rust/` (cdylib with a C ABI, loaded via `ctypes`; no pyo3
 or other crates needed). It implements the bitset simulator, AVX2 symmetric
@@ -330,6 +330,29 @@ automatically by `Strategy.run`. Exact parity with the numba kernels is covered 
 (bit-exact scan, day_eq, PnLs, drawdown and sweep results; also Strategy fast
 path with the Rust backend).
 
+**0.11 — every hot engine is also Rust:** `rust/src/tick.rs` implements the
+tick/L2 orderflow features and depth-sweep backtester; `rust/src/options.rs`
+implements cancellation-safe Black-Scholes price/greeks, bracketed Newton IV,
+and the multi-leg options backtester. The Python API dispatches to the native
+core automatically (`KOLIBRIBT_BACKEND=auto`); Numba is retained only as an
+optional fallback (`KOLIBRIBT_BACKEND=numba`). Parity is checked by
+`tests/test_rust_tick_options_parity.py` plus `cargo test --release`.
+
+A standalone pure-Rust binary is included:
+
+```bash
+cargo build --release --manifest-path rust/Cargo.toml --bin kolibri_rs
+./rust/target/release/kolibri_rs bench
+# pure Rust: 1M BS prices ~109 ms, 1M greeks ~156 ms, 100k IV ~70 ms,
+#            100k bars x4-leg iron condor backtest ~2 ms
+```
+
+The Python-API Rust path measured locally: options backtest **~53 ms** per
+100k bars × 4-leg (Numba ~244 ms, ~4.6× faster); tick/L2 kernels remain within
+~1.2× of Numba. Migration triage used `rust-anything analyze` (v6.4.0); see
+`docs/rust-core.md` for architecture, parity gates and the 0.11 benchmark
+matrix.
+
 ## Status
 
 - [x] reference simulator + parity (daily equity, PnLs, drawdown, duration)
@@ -347,6 +370,7 @@ path with the Rust backend).
 - [x] pytest suite (parity, rules, API, metrics/validation, tick/L2, options) + CI template
 - [x] PyPI package (`kolibribt`), mkdocs docs site, examples 01–07
 - [x] tick/quote + L2 depth orderflow features and backtesters
+- [x] full Rust compute core for bar, tick/L2 and options (+ pure-Rust CLI benchmark)
 - [x] Black-Scholes price/greeks/implied vol + multi-leg options backtester
 - [ ] order-book queue-position / MBO replay (roadmap)
 - [ ] American-exercise / full option-chain surface calibration (roadmap)

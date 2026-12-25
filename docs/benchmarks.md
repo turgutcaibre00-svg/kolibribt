@@ -42,3 +42,25 @@ Deterministic synthetic data, same local environment (`python benchmarks/bench_t
 | 100,000 bars × 4-leg iron condor multi-leg backtest | ~0.21 s |
 
 All benchmark data is synthetic for timing only, not a research/data substitute.
+
+
+## 0.11 Rust core vs Numba fallback (Python API and pure Rust CLI)
+
+Same synthetic data; `KOLIBRIBT_BACKEND=auto` (Rust) vs `numba`:
+
+| workload | Numba | Rust via Python API | Pure Rust CLI (`kolibri_rs`) |
+|---|---:|---:|---:|
+| 1M tick features | ~55 ms | ~49 ms | ~65 ms |
+| 1M tick quote simulation | ~18 ms | ~23 ms | ~21 ms |
+| 200k x10 L2 features | ~37 ms | ~42 ms | ~11 ms (depth imbalance) |
+| 200k x10 L2 simulation | ~3.2 ms | ~4.8 ms | ~4.7 ms |
+| 1M Black-Scholes prices | ~653 ms | ~592 ms | **~109 ms** |
+| 1M greeks sets | ~668 ms | ~549 ms | **~156 ms** |
+| 100k implied volatilities | ~123 ms | ~112 ms | **~70 ms** |
+| 100k bars x 4-leg iron condor backtest | ~244 ms | **~53 ms** | **~2 ms** |
+
+Pure-Rust CLI: `cargo run --release --bin kolibri_rs -- bench`. Tick/L2 are
+already near-optimal in Numba (within ~1.2x); the largest gains are in options
+kernels and in removing Python/Numba/Wrapper overhead for native deployments.
+Parity: `tests/test_rust_tick_options_parity.py` (Rust vs Numba) + 5 Rust unit
+tests.

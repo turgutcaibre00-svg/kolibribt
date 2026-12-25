@@ -25,6 +25,7 @@ import numpy as np
 from numba import njit
 
 from .strategy import Result
+from . import _rust
 
 __all__ = [
     "OptionLeg",
@@ -223,6 +224,10 @@ def _iv_flat_nb(price, S, K, T, r, q, is_call, out):
 # --------------------------------------------------------------------------- #
 # Wrappers
 # --------------------------------------------------------------------------- #
+def _use_rust() -> bool:
+    return _rust.backend() == "rust" and _rust.tick_opt_available()
+
+
 def _normalize_right_scalar(right: str) -> str:
     if not isinstance(right, str):
         raise ValueError("right must be 'call'/'put' (or 'c'/'p')")
@@ -279,14 +284,24 @@ def _bs_return(out: np.ndarray, shape: tuple[int, ...], scalar: bool):
 def bs_price(spot: Any, strike: Any, t: Any, rate: Any, vol: Any, right: str = "call", dividend: Any = 0.0):
     """Black-Scholes European option price (broadcasts over all inputs)."""
     S, K, T, R, V, Q, is_call, shape, scalar = _broadcast_bs(spot, strike, t, rate, vol, right, dividend)
-    out = np.empty_like(S)
-    _bs_price_flat_nb(S, K, T, R, V, Q, is_call, out)
+    if _use_rust():
+        out = _rust.options_bs_price(S, K, T, R, V, Q, is_call)
+    else:
+        out = np.empty_like(S)
+        _bs_price_flat_nb(S, K, T, R, V, Q, is_call, out)
     return _bs_return(out, shape, scalar)
 
 
 def bs_greeks(spot: Any, strike: Any, t: Any, rate: Any, vol: Any, right: str = "call", dividend: Any = 0.0) -> dict[str, Any]:
     """Greek letters per 1 unit of spot / vol / rate (theta per year)."""
     S, K, T, R, V, Q, is_call, shape, scalar = _broadcast_bs(spot, strike, t, rate, vol, right, dividend)
+    if _use_rust():
+        g = _rust.options_bs_greeks(S, K, T, R, V, Q, is_call)
+        out = {}
+        for name in ("delta", "gamma", "vega", "theta", "rho"):
+            arr = g[name].reshape(shape)
+            out[name] = float(arr) if scalar else arr
+        return out
     n = S.shape[0]
     delta = np.empty(n, dtype=np.float64)
     gamma = np.empty(n, dtype=np.float64)
@@ -323,8 +338,11 @@ def implied_volatility(
     scalar = shape == ()
     P, S, K, T, R, Q = (np.ascontiguousarray(a.reshape(-1)) for a in arrays)
     is_call = np.ascontiguousarray(_right_mask(right, shape).reshape(-1))
-    out = np.empty_like(P)
-    _iv_flat_nb(P, S, K, T, R, Q, is_call, out)
+    if _use_rust():
+        out = _rust.options_implied_vol(P, S, K, T, R, Q, is_call)
+    else:
+        out = np.empty_like(P)
+        _iv_flat_nb(P, S, K, T, R, Q, is_call, out)
     return _bs_return(out, shape, scalar)
 
 
@@ -694,6 +712,49 @@ def simulate_options(
     ts_arr = np.asarray(timestamps, dtype=np.int64).reshape(-1) if timestamps is not None else None
     if ts_arr is not None and len(ts_arr) != n:
         raise ValueError("timestamps length must match spot")
+
+    if _use_rust():
+        prem_arr = np.ascontiguousarray(np.stack(prem_list, axis=0))
+        outs = _rust.options_simulate(
+            prem_arr, signs, qty_abs, mults, np.asarray(expiries, dtype=np.int64),
+            ent.astype(np.uint8), ext.astype(np.uint8), de,
+            float(init_cash), float(total_fee_one_side), float(slippage_frac),
+            int(latency_events),
+        )
+        reason_map = {1: "signal", 2: "expiry", 3: "end_of_data"}
+        option_trades: list[dict[str, Any]] = []
+        for j in range(int(outs["n_trades"])):
+            row = {
+                "trade": j + 1,
+                "entry_idx": int(outs["entry_idx"][j]),
+                "exit_idx": int(outs["exit_idx"][j]),
+                "exit_reason": reason_map[int(outs["reason"][j])],
+                "entry_value": round(float(outs["entry_value"][j]), 6),
+                "exit_value": round(float(outs["exit_value"][j]), 6),
+                "fees": round(float(outs["fees"][j]), 6),
+                "pnl": round(float(outs["pnls"][j]), 6),
+            }
+            if ts_arr is not None:
+                row["entry_ts"] = int(ts_arr[row["entry_idx"]])
+                row["exit_ts"] = int(ts_arr[row["exit_idx"]])
+                row["duration_ns"] = int(row["exit_ts"] - row["entry_ts"])
+            option_trades.append(row)
+        pnls = np.array([t["pnl"] for t in option_trades], dtype=np.float64)
+        return OptionResult(
+            name=name,
+            params={"legs": len(legs_n), "contracts": float(contracts)},
+            day_eq=outs["day_eq"],
+            pnls=pnls,
+            n_trades=len(option_trades),
+            max_drawdown_pct=float(outs["max_drawdown_pct"]),
+            max_drawdown_duration_bars=int(outs["max_drawdown_duration_bars"]),
+            init_cash=float(init_cash),
+            day_labels=None,
+            n_bars=n,
+            option_trades=option_trades,
+            timestamps=ts_arr,
+            legs=legs_n,
+        )
 
     # simulation state
     closed_pnl = 0.0

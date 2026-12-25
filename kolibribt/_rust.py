@@ -138,6 +138,48 @@ def _configure(lib: ctypes.CDLL) -> None:
         ]
         lib.kbt_simulate_advanced.argtypes = adv_args
         lib.kbt_simulate_advanced.restype = None
+    if hasattr(lib, "kbt_microprice"):
+        lib.kbt_microprice.argtypes = [vp, vp, vp, vp, sz, vp]
+        lib.kbt_microprice.restype = None
+        lib.kbt_obi.argtypes = [vp, vp, sz, vp]
+        lib.kbt_obi.restype = None
+        lib.kbt_depth_imbalance.argtypes = [vp, vp, sz, sz, vp]
+        lib.kbt_depth_imbalance.restype = None
+        lib.kbt_ofi.argtypes = [vp, vp, vp, vp, sz, vp]
+        lib.kbt_ofi.restype = None
+        lib.kbt_trade_delta.argtypes = [vp, vp, sz, vp]
+        lib.kbt_trade_delta.restype = None
+        lib.kbt_trade_flow_imbalance.argtypes = [vp, vp, sz, sz, vp]
+        lib.kbt_trade_flow_imbalance.restype = None
+        lib.kbt_spread_ticks.argtypes = [vp, vp, sz, f64, vp]
+        lib.kbt_spread_ticks.restype = None
+        lib.kbt_depth_vwap.argtypes = [vp, vp, sz, sz, f64, ctypes.c_int32, vp, vp]
+        lib.kbt_depth_vwap.restype = None
+        lib.kbt_simulate_quotes.argtypes = [
+            vp, vp, vp, vp, sz, sz,
+            vp, vp, vp, vp, vp, sz,
+            f64, f64, f64, f64, ctypes.c_int32, ctypes.c_int32,
+            f64, f64, f64,
+            vp, vp, vp, vp, vp, vp, vp, vp,
+            sz, vp, vp, vp,
+        ]
+        lib.kbt_simulate_quotes.restype = None
+    if hasattr(lib, "kbt_bs_price"):
+        lib.kbt_bs_price.argtypes = [sz, vp, vp, vp, vp, vp, vp, vp, vp]
+        lib.kbt_bs_price.restype = None
+        lib.kbt_bs_greeks.argtypes = [sz, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp]
+        lib.kbt_bs_greeks.restype = None
+        lib.kbt_implied_vol.argtypes = [sz, vp, vp, vp, vp, vp, vp, vp, vp]
+        lib.kbt_implied_vol.restype = None
+        lib.kbt_option_simulate.argtypes = [
+            sz, sz,
+            vp, vp, vp, vp, vp,
+            vp, vp, vp, sz,
+            f64, f64, f64, ctypes.c_int32,
+            vp, vp, vp, vp, vp, vp, vp, vp,
+            sz, vp, vp, vp,
+        ]
+        lib.kbt_option_simulate.restype = None
 
 
 def available() -> bool:
@@ -517,6 +559,239 @@ def simulate_advanced(
         "day_eq": day_eq,
         "pnls": pnls[:k].copy(),
         "n_trades": k,
+        "max_drawdown_pct": float(dd.value),
+        "max_drawdown_duration_bars": int(dur.value),
+    }
+
+
+def tick_opt_available() -> bool:
+    lib = load_library()
+    return lib is not None and hasattr(lib, "kbt_microprice") and hasattr(lib, "kbt_bs_price")
+
+
+def _f64(a: Any) -> np.ndarray:
+    return np.ascontiguousarray(np.asarray(a, dtype=np.float64).reshape(-1))
+
+
+def tick_microprice(bid, ask, bsz, asz):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_microprice"):
+        raise RuntimeError("Rust tick kernel unavailable")
+    b, a, bs, az = _f64(bid), _f64(ask), _f64(bsz), _f64(asz)
+    out = np.empty(b.shape[0], dtype=np.float64)
+    lib.kbt_microprice(b.ctypes.data, a.ctypes.data, bs.ctypes.data, az.ctypes.data, b.shape[0], out.ctypes.data)
+    return out
+
+
+def tick_obi(bsz, asz):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_obi"):
+        raise RuntimeError("Rust tick kernel unavailable")
+    bs, az = _f64(bsz), _f64(asz)
+    out = np.empty(bs.shape[0], dtype=np.float64)
+    lib.kbt_obi(bs.ctypes.data, az.ctypes.data, bs.shape[0], out.ctypes.data)
+    return out
+
+
+def tick_depth_imbalance(bid_sz, ask_sz):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_depth_imbalance"):
+        raise RuntimeError("Rust tick kernel unavailable")
+    bs = np.ascontiguousarray(np.asarray(bid_sz, dtype=np.float64))
+    az = np.ascontiguousarray(np.asarray(ask_sz, dtype=np.float64))
+    n, levels = bs.shape
+    out = np.empty(n, dtype=np.float64)
+    lib.kbt_depth_imbalance(bs.ctypes.data, az.ctypes.data, n, levels, out.ctypes.data)
+    return out
+
+
+def tick_ofi(bid, ask, bsz, asz):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_ofi"):
+        raise RuntimeError("Rust tick kernel unavailable")
+    b, a, bs, az = _f64(bid), _f64(ask), _f64(bsz), _f64(asz)
+    out = np.empty(b.shape[0], dtype=np.float64)
+    lib.kbt_ofi(b.ctypes.data, a.ctypes.data, bs.ctypes.data, az.ctypes.data, b.shape[0], out.ctypes.data)
+    return out
+
+
+def tick_trade_delta(size, side):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_trade_delta"):
+        raise RuntimeError("Rust tick kernel unavailable")
+    s, sd = _f64(size), _f64(side)
+    out = np.empty(s.shape[0], dtype=np.float64)
+    lib.kbt_trade_delta(s.ctypes.data, sd.ctypes.data, s.shape[0], out.ctypes.data)
+    return out
+
+
+def tick_trade_flow_imbalance(size, side, window):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_trade_flow_imbalance"):
+        raise RuntimeError("Rust tick kernel unavailable")
+    s, sd = _f64(size), _f64(side)
+    out = np.empty(s.shape[0], dtype=np.float64)
+    lib.kbt_trade_flow_imbalance(s.ctypes.data, sd.ctypes.data, s.shape[0], int(window), out.ctypes.data)
+    return out
+
+
+def tick_spread_ticks(bid, ask, tick_size):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_spread_ticks"):
+        raise RuntimeError("Rust tick kernel unavailable")
+    b, a = _f64(bid), _f64(ask)
+    out = np.empty(b.shape[0], dtype=np.float64)
+    lib.kbt_spread_ticks(b.ctypes.data, a.ctypes.data, b.shape[0], float(tick_size), out.ctypes.data)
+    return out
+
+
+def tick_depth_vwap(px, sz, n, levels, qty, side_buy):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_depth_vwap"):
+        raise RuntimeError("Rust tick kernel unavailable")
+    p = np.ascontiguousarray(np.asarray(px, dtype=np.float64))
+    s = np.ascontiguousarray(np.asarray(sz, dtype=np.float64))
+    out_px = np.empty(n, dtype=np.float64)
+    out_fill = np.empty(n, dtype=np.float64)
+    lib.kbt_depth_vwap(p.ctypes.data, s.ctypes.data, n, levels, float(qty), 1 if side_buy else 0, out_px.ctypes.data, out_fill.ctypes.data)
+    return out_px, out_fill
+
+
+def tick_simulate_quotes(
+    bid_px, bid_sz, ask_px, ask_sz, n, levels,
+    le, lx, se, sx, day_end,
+    tick_size, contracts, stop_ticks, target_ticks, slippage_ticks, latency_events,
+    fee_per_side_usd, multiplier, init_cash,
+):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_simulate_quotes"):
+        raise RuntimeError("Rust tick simulator unavailable")
+    bpx = np.ascontiguousarray(np.asarray(bid_px, dtype=np.float64))
+    bsz = np.ascontiguousarray(np.asarray(bid_sz, dtype=np.float64))
+    apx = np.ascontiguousarray(np.asarray(ask_px, dtype=np.float64))
+    asz = np.ascontiguousarray(np.asarray(ask_sz, dtype=np.float64))
+    leb = np.ascontiguousarray(np.asarray(le, dtype=np.bool_))
+    lxb = np.ascontiguousarray(np.asarray(lx, dtype=np.bool_))
+    seb = np.ascontiguousarray(np.asarray(se, dtype=np.bool_))
+    sxb = np.ascontiguousarray(np.asarray(sx, dtype=np.bool_))
+    de = np.ascontiguousarray(np.asarray(day_end, dtype=np.int64))
+    nd = de.shape[0]
+    cap = n // 2 + 4
+    day_eq = np.empty(nd, dtype=np.float64)
+    pnls = np.empty(cap, dtype=np.float64)
+    ei = np.empty(cap, dtype=np.int64)
+    xi = np.empty(cap, dtype=np.int64)
+    side = np.empty(cap, dtype=np.int32)
+    reason = np.empty(cap, dtype=np.int32)
+    epx = np.empty(cap, dtype=np.float64)
+    xpx = np.empty(cap, dtype=np.float64)
+    nt = ctypes.c_int64(0)
+    dd = ctypes.c_double(0.0)
+    dur = ctypes.c_int64(0)
+    lib.kbt_simulate_quotes(
+        bpx.ctypes.data, bsz.ctypes.data, apx.ctypes.data, asz.ctypes.data,
+        n, levels, leb.ctypes.data, lxb.ctypes.data, seb.ctypes.data, sxb.ctypes.data,
+        de.ctypes.data, nd, float(tick_size), float(contracts), float(stop_ticks),
+        float(target_ticks), int(slippage_ticks), int(latency_events),
+        float(fee_per_side_usd), float(multiplier), float(init_cash),
+        day_eq.ctypes.data, pnls.ctypes.data, ei.ctypes.data, xi.ctypes.data,
+        side.ctypes.data, reason.ctypes.data, epx.ctypes.data, xpx.ctypes.data,
+        cap, ctypes.byref(nt), ctypes.byref(dd), ctypes.byref(dur),
+    )
+    k = int(nt.value)
+    return {
+        "day_eq": day_eq, "pnls": pnls[:k].copy(), "entry_idx": ei[:k].copy(),
+        "exit_idx": xi[:k].copy(), "side": side[:k].astype(np.int8),
+        "reason": reason[:k].astype(np.int8), "entry_price": epx[:k].copy(),
+        "exit_price": xpx[:k].copy(), "n_trades": k,
+        "max_drawdown_pct": float(dd.value),
+        "max_drawdown_duration_bars": int(dur.value),
+    }
+
+
+def options_bs_price(S, K, T, R, V, Q, is_call):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_bs_price"):
+        raise RuntimeError("Rust options kernel unavailable")
+    s, k, t, r, v, q = _f64(S), _f64(K), _f64(T), _f64(R), _f64(V), _f64(Q)
+    ic = np.ascontiguousarray(np.asarray(is_call, dtype=np.uint8))
+    n = s.shape[0]
+    out = np.empty(n, dtype=np.float64)
+    lib.kbt_bs_price(n, s.ctypes.data, k.ctypes.data, t.ctypes.data, r.ctypes.data, v.ctypes.data, q.ctypes.data, ic.ctypes.data, out.ctypes.data)
+    return out
+
+
+def options_bs_greeks(S, K, T, R, V, Q, is_call):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_bs_greeks"):
+        raise RuntimeError("Rust options kernel unavailable")
+    s, k, t, r, v, q = _f64(S), _f64(K), _f64(T), _f64(R), _f64(V), _f64(Q)
+    ic = np.ascontiguousarray(np.asarray(is_call, dtype=np.uint8))
+    n = s.shape[0]
+    delta = np.empty(n, dtype=np.float64)
+    gamma = np.empty(n, dtype=np.float64)
+    vega = np.empty(n, dtype=np.float64)
+    theta = np.empty(n, dtype=np.float64)
+    rho = np.empty(n, dtype=np.float64)
+    lib.kbt_bs_greeks(n, s.ctypes.data, k.ctypes.data, t.ctypes.data, r.ctypes.data, v.ctypes.data, q.ctypes.data, ic.ctypes.data, delta.ctypes.data, gamma.ctypes.data, vega.ctypes.data, theta.ctypes.data, rho.ctypes.data)
+    return {"delta": delta, "gamma": gamma, "vega": vega, "theta": theta, "rho": rho}
+
+
+def options_implied_vol(P, S, K, T, R, Q, is_call):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_implied_vol"):
+        raise RuntimeError("Rust options kernel unavailable")
+    p, s, k, t, r, q = _f64(P), _f64(S), _f64(K), _f64(T), _f64(R), _f64(Q)
+    ic = np.ascontiguousarray(np.asarray(is_call, dtype=np.uint8))
+    n = p.shape[0]
+    out = np.empty(n, dtype=np.float64)
+    lib.kbt_implied_vol(n, p.ctypes.data, s.ctypes.data, k.ctypes.data, t.ctypes.data, r.ctypes.data, q.ctypes.data, ic.ctypes.data, out.ctypes.data)
+    return out
+
+
+def options_simulate(
+    premiums, signs, qty_abs, mults, expiries, ent, ext, day_end,
+    init_cash, fee_one_side, slippage_frac, latency_events,
+):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_option_simulate"):
+        raise RuntimeError("Rust options simulator unavailable")
+    prem = np.ascontiguousarray(np.asarray(premiums, dtype=np.float64))
+    n_legs, n = prem.shape
+    sg = np.ascontiguousarray(np.asarray(signs, dtype=np.int32))
+    qa = np.ascontiguousarray(np.asarray(qty_abs, dtype=np.float64))
+    mu = np.ascontiguousarray(np.asarray(mults, dtype=np.float64))
+    ex = np.ascontiguousarray(np.asarray(expiries, dtype=np.int64))
+    eb = np.ascontiguousarray(np.asarray(ent, dtype=np.bool_))
+    xb = np.ascontiguousarray(np.asarray(ext, dtype=np.bool_))
+    de = np.ascontiguousarray(np.asarray(day_end, dtype=np.int64))
+    nd = de.shape[0]
+    cap = n // 2 + 4
+    day_eq = np.full(nd, np.nan, dtype=np.float64)
+    pnls = np.empty(cap, dtype=np.float64)
+    ei = np.empty(cap, dtype=np.int64)
+    xi = np.empty(cap, dtype=np.int64)
+    reason = np.empty(cap, dtype=np.int32)
+    ev = np.empty(cap, dtype=np.float64)
+    xv = np.empty(cap, dtype=np.float64)
+    fees = np.empty(cap, dtype=np.float64)
+    nt = ctypes.c_int64(0)
+    dd = ctypes.c_double(0.0)
+    dur = ctypes.c_int64(0)
+    lib.kbt_option_simulate(
+        n_legs, n, prem.ctypes.data, sg.ctypes.data, qa.ctypes.data, mu.ctypes.data, ex.ctypes.data,
+        eb.ctypes.data, xb.ctypes.data, de.ctypes.data, nd,
+        float(init_cash), float(fee_one_side), float(slippage_frac), int(latency_events),
+        day_eq.ctypes.data, pnls.ctypes.data, ei.ctypes.data, xi.ctypes.data,
+        reason.ctypes.data, ev.ctypes.data, xv.ctypes.data, fees.ctypes.data,
+        cap, ctypes.byref(nt), ctypes.byref(dd), ctypes.byref(dur),
+    )
+    k = int(nt.value)
+    return {
+        "day_eq": day_eq, "pnls": pnls[:k].copy(), "entry_idx": ei[:k].copy(),
+        "exit_idx": xi[:k].copy(), "reason": reason[:k].astype(np.int8),
+        "entry_value": ev[:k].copy(), "exit_value": xv[:k].copy(),
+        "fees": fees[:k].copy(), "n_trades": k,
         "max_drawdown_pct": float(dd.value),
         "max_drawdown_duration_bars": int(dur.value),
     }

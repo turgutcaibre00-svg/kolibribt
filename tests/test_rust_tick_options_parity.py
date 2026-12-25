@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import kolibribt as kbt  # noqa: E402
+from kolibribt import _rust  # noqa: E402
+
+
+def _require_native():
+    if not (_rust.available() and _rust.tick_opt_available()):
+        pytest.skip("native Rust core with tick/options kernels not built")
+
+
+def _with_backend(name: str, fn):
+    old = _rust._BACKEND
+    _rust.set_backend(name)
+    try:
+        return fn()
+    finally:
+        _rust.set_backend(old)
+
+
+def test_tick_l2_rust_matches_numba():
+    _require_native()
+    rng = np.random.default_rng(77)
+    n = 2500
+    bid = 20000.0 + np.cumsum(rng.normal(0.0, 0.25, n))
+    bid = np.round(bid / 0.25) * 0.25 - 0.125
+    ask = bid + 0.25
+    bsz = rng.integers(1, 50, n).astype(float)
+    asz = rng.integers(1, 50, n).astype(float)
+    tsz = rng.integers(1, 20, n).astype(float)
+    tside = rng.choice(np.array([-1.0, 1.0]), n)
+    feat = np.sin(np.arange(n) / 30.0) * 1.2
+    le, se = feat > 0.7, feat < -0.7
+    lx, sx = feat < 0.0, feat > 0.0
+    day_end = np.array([999, 1999, n - 1], dtype=np.int64)
+
+    # 2-level L2 arrays
+    bid_px = np.column_stack([bid, bid - 0.25])
+    ask_px = np.column_stack([ask, ask + 0.25])
+    bid_sz = np.column_stack([bsz, bsz * 0.5])
+    ask_sz = np.column_stack([asz, asz * 0.5])
+
+    def run_features():
+        return {
+            "mp": kbt.microprice(bid, ask, bsz, asz),
+            "obi": kbt.order_book_imbalance(bsz, asz),
+            "di": kbt.depth_imbalance(bid_sz, ask_sz),
+            "ofi": kbt.order_flow_imbalance(bid, ask, bsz, asz),
+            "td": kbt.trade_delta(tsz, tside),
+            "tfi": kbt.trade_flow_imbalance(tsz, tside, 50),
+            "sp": kbt.spread_ticks(bid, ask, 0.25),
+        }
+
+    def run_sims():
+        tick_res = kbt.simulate_ticks(
+            bid, ask, le, lx, se, sx, bid_size=bsz, ask_size=asz, day_end=day_end,
+            tick_size=0.25, contracts=1.0, stop_ticks=16, target_ticks=32,
+            slippage_ticks=1, latency_events=0, fee_per_side_usd=0.94,
+            multiplier=2.0, init_cash=100_000.0,
+        )
+        l2_res = kbt.simulate_l2(
+            bid_px, bid_sz, ask_px, ask_sz, le, lx, se, sx, day_end=day_end,
+            tick_size=0.25, contracts=2.0, stop_ticks=16, target_ticks=32,
+            slippage_ticks=0, latency_events=1, fee_per_side_usd=0.94,
+            multiplier=2.0, init_cash=100_000.0,
+        )
+        return tick_res, l2_res
+
+    f_r = _with_backend("rust", run_features)
+    f_n = _with_backend("numba", run_features)
+    for k in f_r:
+        np.testing.assert_allclose(f_r[k], f_n[k], rtol=1e-12, atol=1e-12, err_msg=k)
+
+    r_r, l_r = _with_backend("rust", run_sims)
+    r_n, l_n = _with_backend("numba", run_sims)
+    for a, b, label in ((r_r, r_n, "ticks"), (l_r, l_n, "l2")):
+        assert a.n_trades == b.n_trades, label
+        np.testing.assert_allclose(a.day_eq, b.day_eq, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(a.pnls, b.pnls, rtol=1e-10, atol=1e-10)
+        ta = a.trades(pandas=False)
+        tb = b.trades(pandas=False)
+        for ra, rb in zip(ta, tb):
+            for field in ("entry_idx", "exit_idx", "side", "reason"):
+                assert ra[field] == rb[field], (label, field)
+            for field in ("entry_price", "exit_price", "pnl"):
+                assert ra[field] == pytest.approx(rb[field], abs=1e-10)
+
+
+def test_options_rust_matches_numba():
+    _require_native()
+    n = 300
+    rng = np.random.default_rng(9)
+    s = np.linspace(90, 115, n)
+    k = 100.0
+    t = np.linspace(0.5, 0.01, n)
+    v = 0.22
+    r = 0.03
+    q = 0.01
+    right = "call"
+
+    def run_pricing():
+        p = kbt.bs_price(s, k, t, r, v, right, q)
+        g = kbt.bs_greeks(s, k, t, r, v, right, q)
+        iv = kbt.implied_volatility(p, s, k, t, r, right, q)
+        return p, g, iv
+
+    p_r, g_r, iv_r = _with_backend("rust", run_pricing)
+    p_n, g_n, iv_n = _with_backend("numba", run_pricing)
+    np.testing.assert_allclose(p_r, p_n, rtol=1e-10, atol=1e-10)
+    for key in ("delta", "gamma", "vega", "theta", "rho"):
+        np.testing.assert_allclose(g_r[key], g_n[key], rtol=1e-10, atol=1e-10, err_msg=key)
+    np.testing.assert_allclose(iv_r, iv_n, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(iv_r[t > 0.05], v, rtol=1e-4)
+
+    ent = np.zeros(n, bool); ent[5] = True; ent[120] = True
+    ext = np.zeros(n, bool); ext[60] = True; ext[200] = True
+    legs = kbt.bull_call_spread(100, 110, expiry_idx=n - 1, vol=0.22)
+
+    def run_bt():
+        return kbt.simulate_options(
+            legs, s, ent, ext, rate=r, periods_per_year=252, contracts=1,
+            fee_per_contract=0.75, slippage_frac=0.001, init_cash=50_000.0,
+            day_end=np.array([n // 2 - 1, n - 1]),
+        )
+
+    a = _with_backend("rust", run_bt)
+    b = _with_backend("numba", run_bt)
+    assert a.n_trades == b.n_trades
+    np.testing.assert_allclose(a.day_eq, b.day_eq, rtol=1e-8, atol=1e-8)
+    np.testing.assert_allclose(a.pnls, b.pnls, rtol=1e-8, atol=1e-8)
+    ta = a.trades(pandas=False)
+    tb = b.trades(pandas=False)
+    for ra, rb in zip(ta, tb):
+        assert ra["entry_idx"] == rb["entry_idx"]
+        assert ra["exit_idx"] == rb["exit_idx"]
+        assert ra["exit_reason"] == rb["exit_reason"]
+        assert ra["pnl"] == pytest.approx(rb["pnl"], abs=1e-5)
