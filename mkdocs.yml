@@ -17,6 +17,7 @@ nav:
   - Tick & L2 orderflow: tick_l2.md
   - Options: options.md
   - Rust core: rust-core.md
+  - Strategy Rust migration: rust-strategy-migration.md
   - API overview: api.md
   - Benchmarks: benchmarks.md
 markdown_extensions:
