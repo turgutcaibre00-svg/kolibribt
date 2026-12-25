@@ -1,8 +1,8 @@
 # KolibriBT
 
-Fast, event-sparse bar backtesting engine with a Nautilus-like execution model.
-Built for sweeping thousands of parameter sets over millions of one-second bars
-in seconds.
+Fast, event-sparse backtesting engine with a Nautilus-like execution model for
+**bars, tick/L2 orderflow and options**. Built for sweeping thousands of
+parameter sets over millions of one-second bars in seconds.
 
 **Highlights**
 
@@ -14,6 +14,10 @@ in seconds.
 - Monte Carlo, Deflated Sharpe, PBO (CSCV), walk-forward re-selection
 - multi-symbol portfolios, metrics, monthly/drawdown tables, HTML tearsheet
 - optional matplotlib plotting; CSV/Parquet loaders with CME trading days
+- tick/quote and L2 depth orderflow features (microprice, imbalance, OFI,
+  trade flow) + depth-sweep simulators (`kolibribt.tick`)
+- Black-Scholes price/greeks/implied volatility + option structures + multi-leg
+  backtester (`kolibribt.options`)
 
 ```python
 import kolibribt as kbt

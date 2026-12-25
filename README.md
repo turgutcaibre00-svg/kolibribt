@@ -1,8 +1,8 @@
 # KolibriBT
 
-**A tiny, event-sparse, numba-jitted bar backtesting engine.** Built to sweep
-**10,000 parameter sets over 4,000,000 one-second bars in seconds** — on a
-dual-core laptop.
+**A tiny, event-sparse, numba/Rust backtesting engine for bars, tick/L2
+orderflow and options.** Built to sweep **10,000 parameter sets over 4,000,000
+one-second bars in seconds** — on a dual-core laptop.
 
 > Kolibri (Turkish: *hummingbird*) — fast, small, hovers in place.
 
@@ -236,13 +236,73 @@ What is included:
   HTML tearsheet with inline SVG equity/drawdown and monthly table; optional
   matplotlib helpers (`pip install "kolibribt[plot]"`).
 
-See `examples/` (quickstart, sweep, validation, report) and `docs/` for details.
+See `examples/` (quickstart, sweep, validation, report, advanced, ticks/L2, options)
+and `docs/` for details.
 Documentation site: https://turgutcaibre00-svg.github.io/kolibribt/
 
 **Fast sweep template:** when `sweep` is called with `long_entry = "<col> > p"`,
 `short_entry = "<col> < -p"`, param-independent exits and no advanced features,
 the sweep is routed through the batch threshold engine (numba/Rust), avoiding
 per-config rule evaluation (~4 ms/config vs ~10-15 ms/config).
+
+## Tick, L2 orderflow and options (0.10)
+
+KolibriBT now also handles tick/quote data, L2 depth snapshots and multi-leg
+options, with Numba kernels and the same `Result` API (`stats()`, `trades()`,
+`equity()`, `export()`).
+
+```python
+import kolibribt as kbt
+
+# L2 orderflow features (top-of-book or depth-level arrays)
+f = kbt.l2_features(bid_px, bid_sz, ask_px, ask_sz, tick_size=0.25,
+                    trade_size=trade_sz, trade_side=trade_side, window=100)
+# f["microprice_dev"], f["ofi"], f["obi"], f["depth_imbalance"], f["trade_imbalance"], ...
+
+# tick/quote backtest: signals fill at i + 1 + latency_events
+res_tick = kbt.simulate_ticks(
+    bid, ask, long_entry, long_exit, short_entry, short_exit,
+    tick_size=0.25, stop_ticks=16, target_ticks=32, slippage_ticks=1,
+    fee_per_side_usd=0.94, multiplier=2.0, day_end=day_end,
+)
+
+# L2 backtest: market orders sweep displayed bid/ask levels (VWAP impact)
+res_l2 = kbt.simulate_l2(
+    bid_px, bid_sz, ask_px, ask_sz,
+    long_entry, long_exit, short_entry, short_exit,
+    contracts=2.0, fee_per_side_usd=0.94, multiplier=2.0, day_end=day_end,
+)
+
+# options: Black-Scholes price/greeks/IV + structures + multi-leg backtest
+price = kbt.bs_price(100, 100, 1.0, 0.03, 0.22, "call", 0.01)
+iv = kbt.implied_volatility(price, 100, 100, 1.0, 0.03, "call", 0.01)
+legs = kbt.iron_condor(85, 95, 105, 115, expiry_idx=59, vol=0.22)
+res_opt = kbt.simulate_options(
+    legs, spot, entry_signal, exit_signal,
+    rate=0.03, default_vol=0.22, periods_per_year=252,
+    fee_per_contract=0.75, slippage_frac=0.001, day_end=day_end,
+)
+```
+
+Data helpers: `ticks_from_dataframe`, `l2_from_dataframe`, `load_ticks`,
+`load_l2` (per-level `bid_px_0/bid_sz_0/...` or top-of-book Parquet/CSV).
+See `docs/tick_l2.md`, `docs/options.md`, `examples/06_ticks_l2.py` and
+`examples/07_options.py`.
+
+Measured locally (Debian, Python 3.13, numba 0.68, deterministic synthetic data):
+
+| benchmark | result |
+|---|---|
+| 1,000,000 tick events: features (`microprice`, `obi`, `ofi`, `trade_imbalance`) | ~58 ms |
+| 1,000,000 tick events: `simulate_ticks` (stop/target/fees/slip) | ~10 ms (~100M events/s) |
+| 200,000 L2 snapshots x 10 levels: `l2_features` | ~41 ms |
+| 200,000 L2 snapshots x 10 levels: `simulate_l2` | ~3 ms (~67M events/s) |
+| 1,000,000 Black-Scholes prices / greeks sets | ~0.6 s (~1.7M/s) |
+| 100,000 implied volatilities (round-trip max err 1e-10) | ~0.1 s (~1M/s) |
+| 100,000 bars x 4-leg iron condor backtest | ~0.2 s |
+
+Run them with `python benchmarks/bench_tick_l2.py` and
+`python benchmarks/bench_options.py`.
 
 ## Native Rust backend (0.6)
 
@@ -283,9 +343,13 @@ path with the Rust backend).
 - [x] metrics, Monte Carlo, Deflated Sharpe, PBO (CSCV), walk-forward
 - [x] indicator library, CSV/Parquet loaders, trading-day inference
 - [x] HTML tearsheet (SVG), optional matplotlib plotting
-- [x] pytest suite (parity, rules, API, metrics/validation) + GitHub Actions CI
-- [ ] PyPI release, docs site (mkdocs), more examples
-- [ ] trailing stops / breakeven / position sizing modes (roadmap)
+- [x] trailing stops / breakeven / time exits / position sizing / partial TP / limit-stop entries
+- [x] pytest suite (parity, rules, API, metrics/validation, tick/L2, options) + CI template
+- [x] PyPI package (`kolibribt`), mkdocs docs site, examples 01–07
+- [x] tick/quote + L2 depth orderflow features and backtesters
+- [x] Black-Scholes price/greeks/implied vol + multi-leg options backtester
+- [ ] order-book queue-position / MBO replay (roadmap)
+- [ ] American-exercise / full option-chain surface calibration (roadmap)
 
 ## License
 

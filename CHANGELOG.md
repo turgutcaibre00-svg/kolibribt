@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.10.0
+- Tick/quote and L2 orderflow support (`kolibribt.tick`): numba microprice,
+  spread, order-book / depth imbalance, best-level OFI, rolling trade-flow
+  imbalance and cumulative delta; tick/quote backtester and L2 depth-sweep
+  backtester with latency in events, slippage ticks, gap-aware stop/target,
+  fixed per-contract fees, daily equity/trade log (`TickResult`).
+- Options support (`kolibribt.options`): Numba Black-Scholes price/greeks with
+  dividend yield (cancellation-safe OTM/parity evaluation), bracketed Newton
+  implied volatility, payoff/diagram helpers, `OptionLeg` + straddles,
+  strangles, vertical spreads, iron condor and collar factories, and a
+  multi-leg cash-settled options backtester (`simulate_options`) using observed
+  premiums or Black-Scholes marks with expiry settlement, fees and slippage.
+- Data helpers: `ticks_from_dataframe`, `l2_from_dataframe`, `load_ticks`,
+  `load_l2` (per-level or top-of-book Parquet/CSV snapshots).
+- Benchmarks: `benchmarks/bench_tick_l2.py` (1M tick events: ~10 ms simulate,
+  ~58 ms features; 200k x10 L2 snapshots: ~3 ms simulate, ~41 ms features) and
+  `benchmarks/bench_options.py` (1M BS prices ~0.6 s, 100k IVs ~0.1 s,
+  100k bars x4-leg iron condor ~0.2 s).
+- Productization: proper PyPI metadata/URLs/keywords/classifiers, docs pages
+  for tick/L2 and options, examples 06/07, expanded tests (37 passed).
+- Tests: tick/L2 features, quote/L2 execution, latency/brackets/shorts,
+  DataFrame/Parquet loaders; BS known values/parity/greeks/IV, structures,
+  premium exactness, expiry/end-of-data, multi-leg model backtest.
+
 ## 0.9.0
 - Strategy.sweep fast template path: detects `long: col > p, short: col < -p`
   with param-free exits and no advanced features; runs the batch threshold sweep
