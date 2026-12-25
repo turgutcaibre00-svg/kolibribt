@@ -92,11 +92,13 @@ def _read_table(path: str | Path, *, format: str | None = None, columns: Iterabl
             want = set(dict.fromkeys(list(columns)))
             raw = {k: v for k, v in raw.items() if k in want}
         out: dict[str, Any] = {}
-        for k, v in raw.items():
+        for k in list(raw.keys()):
+            v = raw.pop(k)
             if str(k).lower() in _TS_NAMES:
                 out["ts_event"] = np.asarray([0 if x is None else x for x in v], dtype=np.int64)
             else:
                 out[str(k)] = np.asarray([np.nan if x is None else x for x in v], dtype=np.float64)
+            del v
         return out
     if fmt in ("parquet", "pq", "arrow", "feather", "ipc") and _rust.backend() == "rust" and _rust.io_parquet_available():
         fmt2 = "parquet" if fmt in ("parquet", "pq") else "feather"
@@ -105,11 +107,13 @@ def _read_table(path: str | Path, *, format: str | None = None, columns: Iterabl
             want = set(dict.fromkeys(list(columns)))
             raw = {k: v for k, v in raw.items() if k in want}
         out = {}
-        for k, v in raw.items():
+        for k in list(raw.keys()):
+            v = raw.pop(k)
             if str(k).lower() in _TS_NAMES:
                 out["ts_event"] = np.asarray([0 if x is None else x for x in v], dtype=np.int64)
             else:
                 out[str(k)] = np.asarray([np.nan if x is None else x for x in v], dtype=np.float64)
+            del v
         return out
     try:
         import pandas as pd

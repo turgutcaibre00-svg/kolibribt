@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.11
+- RAM: IO table conversion pops raw JSON columns as it converts them (avoids
+  retaining all Python lists + final arrays simultaneously); Stage2 signal cache
+  LRU reduced to 2 and finalize avoids extra eq copy (orderflow repo).
+- 47 tests pass.
+
 ## 0.11.10
 - Rust `kbt_walk_forward_splits` (rolling/anchored window indices) + Python
   validation.walk_forward_splits dispatch.
