@@ -143,6 +143,78 @@ Reference points measured on the same class of workload:
 | Manifold-BT (all cores, Community tier: 1m bars, ≤256 combos) | ~10 |
 | **KolibriBT fast path (4 threads, i7-5500U)** | **~0.7** |
 
+
+
+## Library API (0.3)
+
+Beyond the low-level kernels, KolibriBT ships a small vectorbt-style research layer:
+
+```python
+import kolibribt as kbt
+
+strategy = (
+    kbt.Strategy.create("microprice")
+    .long_entry("microprice_dev > thr")          # rule DSL -> numba
+    .short_entry("microprice_dev < -thr")
+    .long_exit("microprice_dev < 0.0")
+    .short_exit("microprice_dev > 0.0")
+    .params(thr=[0.5, 1.0, 1.5])
+    .stop_loss(ticks=20, tick_size=0.25)
+    .take_profit(ticks=40, tick_size=0.25)
+    .fees(frac=0.00002)
+    .slippage(frac=0.00001)
+)
+
+res = strategy.run(data, params={"thr": 1.0}, day_end=day_end)
+res.stats()            # dict: sharpe, sortino, calmar, PF, DD, win_rate, ...
+res.equity()           # pandas Series (or numpy)
+res.trades()           # DataFrame of closed trades
+res.to_html("tearsheet.html")   # standalone HTML report (SVG, no deps)
+
+sweep = strategy.sweep(data, day_end=day_end, workers=4)
+sweep.best("net_sharpe")          # Result
+sweep.to_dataframe()              # one row per parameter combo
+sweep.heatmap("thr", "rr", metric="net_sharpe")
+
+wf = strategy.walk_forward(data, day_end=day_end, train_days=20, test_days=5)
+wf.summary()                      # positive_frac, combined_return_pct
+
+mc = kbt.validation.monte_carlo(res.day_eq, n_paths=1000)
+kbt.validation.deflated_sharpe_ratio(rets, n_trials=10, var_sr=0.01)
+kbt.validation.pbo_cscv(returns_matrix, n_splits=10)
+
+kbt.from_signals(open_=o, high=h, low=l, close=c,
+                 long_entry=le, long_exit=lx, short_entry=se, short_exit=sx,
+                 day_end=day_end, sl_stop=0.0005, tp_stop=0.001)
+```
+
+What is included:
+
+- **Rule DSL (`kolibribt.rules`)** — safe AST validation + numba compilation;
+  comparisons, boolean ops, arithmetic, `if/else`, and indicators/rolling
+  functions (`rolling_mean/std/min/max`, `ema`, `rsi`, `atr`, `vwap`, `zscore`,
+  `bb_upper/lower`, `cross_above/below`, `shift`, `diff`, ...).
+- **Indicators (`kolibribt.indicators`)** — numba implementations of the above
+  plus `sma`, `wma`, `true_range`, `bollinger_bands`.
+- **Strategy API (`kolibribt.strategy`)** — fluent builder, `Result`/`SweepResult`/
+  `WalkForwardResult`, `from_signals`, parallel `sweep` over parameter grids,
+  rolling/anchored `walk_forward` with per-window re-selection, tick/pct/fraction
+  stop-loss and take-profit, fee/slippage fractions, price multiplier, arbitrary
+  feature columns.
+- **Metrics (`kolibribt.metrics`)** — Sharpe, Sortino, Calmar, max drawdown and
+  duration, CAGR, profit factor, win rate, expectancy, trades/month, monthly
+  returns table; `None` for undefined statistics.
+- **Validation (`kolibribt.validation`)** — circular block-bootstrap Monte Carlo,
+  Expected Max Sharpe / Deflated Sharpe Ratio, PBO via CSCV (with optional
+  purge/embargo), walk-forward split helper.
+- **IO (`kolibribt.io`)** — CSV/Parquet loaders (pandas optional), bar-frame
+  normalization, CME-style trading-day inference from `ts_event` in a timezone.
+- **Reports/plots (`kolibribt.report`, `kolibribt.plotting`)** — dependency-free
+  HTML tearsheet with inline SVG equity/drawdown and monthly table; optional
+  matplotlib helpers (`pip install "kolibribt[plot]"`).
+
+See `examples/` (quickstart, sweep, validation, report) and `docs/` for details.
+
 ## Status
 
 - [x] reference simulator + parity (daily equity, PnLs, drawdown, duration)
@@ -151,8 +223,14 @@ Reference points measured on the same class of workload:
 - [x] parallel threshold sweep (`workers`)
 - [x] bitset signals + chunked vectorised threshold scans
 - [x] orderflow Stage 1 integration (replaces vectorbt)
-- [ ] tests as a pytest suite, CI
-- [ ] general rule-expression scanner (arbitrary boolean rules, not only thresholds)
+- [x] rule DSL -> numba (arbitrary element-wise rules + indicators)
+- [x] Strategy / Result / SweepResult fluent API, from_signals
+- [x] metrics, Monte Carlo, Deflated Sharpe, PBO (CSCV), walk-forward
+- [x] indicator library, CSV/Parquet loaders, trading-day inference
+- [x] HTML tearsheet (SVG), optional matplotlib plotting
+- [x] pytest suite (parity, rules, API, metrics/validation) + GitHub Actions CI
+- [ ] PyPI release, docs site (mkdocs), more examples
+- [ ] trailing stops / breakeven / position sizing modes (roadmap)
 
 ## License
 

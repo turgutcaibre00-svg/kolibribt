@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "benchmarks"))
+
+import kolibribt as kbt  # noqa: E402
+
+
+def _data(n=3000, seed=3):
+    rng = np.random.default_rng(seed)
+    close = 20000 + np.cumsum(rng.normal(0, 0.25, n))
+    open_ = close + rng.normal(0, 0.05, n)
+    high = np.maximum(open_, close) + np.abs(rng.normal(0, 0.3, n))
+    low = np.minimum(open_, close) - np.abs(rng.normal(0, 0.3, n))
+    dev = rng.normal(0, 1, n)
+    day_end = np.arange(499, n, 500, dtype=np.int64)
+    if day_end[-1] != n - 1:
+        day_end = np.append(day_end, n - 1)
+    return {"open": open_, "high": high, "low": low, "close": close, "microprice_dev": dev}, day_end
+
+
+def test_strategy_run_matches_from_signals_and_sweep():
+    data, de = _data()
+    st = (
+        kbt.Strategy.create("t")
+        .long_entry("microprice_dev > thr")
+        .short_entry("microprice_dev < -thr")
+        .long_exit("microprice_dev < 0.0")
+        .short_exit("microprice_dev > 0.0")
+        .params(thr=[0.4, 0.8])
+        .stop_loss(ticks=20, tick_size=0.25)
+        .take_profit(ticks=40, tick_size=0.25)
+        .fees(frac=0.00002)
+        .slippage(frac=0.00001)
+    )
+    r = st.run(data, params={"thr": 0.4}, day_end=de)
+    dev = data["microprice_dev"]
+    med = float(np.median(data["close"][:500]))
+    r2 = kbt.from_signals(
+        open_=data["open"], high=data["high"], low=data["low"], close=data["close"],
+        long_entry=dev > 0.4, long_exit=dev < 0.0, short_entry=dev < -0.4, short_exit=dev > 0.0,
+        day_end=de, sl_stop=20 * 0.25 / med, tp_stop=40 * 0.25 / med,
+        fees_frac=0.00002, slip_frac=0.00001,
+    )
+    assert r.n_trades == r2.n_trades
+    np.testing.assert_allclose(r.day_eq, r2.day_eq, atol=1e-12)
+    np.testing.assert_allclose(np.sort(r.pnls), np.sort(r2.pnls), atol=1e-9)
+    assert r.stats()["trades"] == r.n_trades
+    sw = st.sweep(data, day_end=de, workers=2)
+    assert len(sw) == 2
+    assert {round(x.params["thr"], 2) for x in sw} == {0.4, 0.8}
+    best = sw.best("net_sharpe")
+    assert best is not None
+    recs = sw.to_records()
+    assert len(recs) == 2
+    hm = sw.heatmap("thr", "thr", metric="net_sharpe")
+    assert hm is not None
+
+
+def test_walk_forward_and_validation():
+    data, de = _data(4000, 5)
+    st = (
+        kbt.Strategy.create("wf")
+        .long_entry("microprice_dev > thr")
+        .short_entry("microprice_dev < -thr")
+        .long_exit("microprice_dev < 0.0")
+        .short_exit("microprice_dev > 0.0")
+        .params(thr=[0.5, 1.0])
+        .fees(frac=0.00001)
+    )
+    wf = st.walk_forward(data, day_end=de, train_days=4, test_days=2, workers=2)
+    assert len(wf.windows) >= 1
+    assert wf.positive_frac is not None
+    r = st.run(data, params={"thr": 0.5}, day_end=de)
+    mc = kbt.validation.monte_carlo(r.day_eq, n_paths=100, seed=7, sample_paths=5)
+    assert mc["n_paths"] == 100
+    assert "sharpe_p05" in mc and mc["sample_paths"].shape[0] == 5
+    rets = kbt.metrics.daily_returns(r.day_eq)
+    dsr = kbt.validation.deflated_sharpe_ratio(rets, n_trials=2, var_sr=0.01)
+    assert dsr["sufficient_sample"] is True
+    assert 0.0 <= dsr["dsr"] <= 1.0
+    assert kbt.validation.expected_max_sharpe(0.01, 10) > 0.0
+
+
+def test_pbo_cscv_sanity():
+    rng = np.random.default_rng(11)
+    mat = rng.normal(0, 0.01, size=(200, 12))
+    out = kbt.validation.pbo_cscv(mat, n_splits=10, max_combos=64, seed=1)
+    assert out["n_combos"] > 0
+    assert 0.0 <= out["pbo"] <= 1.0
+
+
+def test_metrics_basic():
+    eq = np.array([1.0, 1.1, 1.05, 1.2])
+    st = kbt.metrics.stats(eq, pnls=[10.0, -5.0, 20.0])
+    assert st["trades"] == 3
+    assert st["win_rate"] == round(2 / 3, 4)
+    assert abs(st["max_drawdown_pct"] - 4.5455) < 0.01
+    assert kbt.metrics.sharpe(np.zeros(10)) == 0.0
+    assert kbt.metrics.profit_factor([1.0, -1.0]) == 1.0
+    assert kbt.metrics.profit_factor([1.0, 2.0]) is None
+    assert kbt.metrics.profit_factor([-1.0]) == 0.0
+    mr = kbt.metrics.monthly_returns([1.0, 1.1, 1.21], ["2026-01-02", "2026-01-30", "2026-02-02"])
+    recs = mr.to_dict("records") if hasattr(mr, "to_dict") else mr
+    assert round(recs[0]["return_pct"], 2) == 10.0
+    assert round(recs[1]["return_pct"], 2) == 10.0
+
+
+def test_result_html_and_report():
+    data, de = _data(1200, 9)
+    r = (
+        kbt.Strategy.create("html")
+        .long_entry("microprice_dev > 0.5")
+        .short_entry("microprice_dev < -0.5")
+        .long_exit("microprice_dev < 0.0")
+        .short_exit("microprice_dev > 0.0")
+        .run(data, day_end=de)
+    )
+    html = r.to_html()
+    assert "html" in html and "<svg" in html
+    eq = r.equity()
+    assert len(eq) == len(de)
+    trades = r.trades()
+    assert len(trades) == r.n_trades
+    d = r.to_dict()
+    assert d["stats"]["trades"] == r.n_trades

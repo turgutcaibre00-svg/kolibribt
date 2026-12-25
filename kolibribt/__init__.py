@@ -17,8 +17,12 @@ from ._fast import (
     bits_from_indices,
     bitsets_symmetric,
 )
+from . import indicators
+from .rules import CompiledExpression, RuleError, compile_expression
+from .strategy import Strategy, Result, SweepResult, WalkForwardResult, from_signals
+from . import metrics, validation, io, report, plotting
 
-__version__ = "0.2.3"
+__version__ = "0.3.0"
 __all__ = [
     "prepare_signals",
     "simulate",
@@ -37,5 +41,19 @@ __all__ = [
     "to_bits",
     "bits_from_indices",
     "bitsets_symmetric",
+    "indicators",
+    "compile_expression",
+    "CompiledExpression",
+    "RuleError",
+    "Strategy",
+    "Result",
+    "SweepResult",
+    "WalkForwardResult",
+    "from_signals",
+    "metrics",
+    "validation",
+    "io",
+    "report",
+    "plotting",
     "__version__",
 ]
