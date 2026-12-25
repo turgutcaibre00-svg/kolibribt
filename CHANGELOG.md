@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.10
+- Rust `kbt_walk_forward_splits` (rolling/anchored window indices) + Python
+  validation.walk_forward_splits dispatch.
+- Strategy single-run + sweep/WF per-run are Rust; remaining outer loops are
+  thin Python wrappers (kept for API object creation and pandas/NumPy glue).
+
 ## 0.11.9
 - Rust strategy runner (`rust/src/strategy.rs`): single-symbol rule-string ->
   bitset -> advanced kernel orchestration via C ABI (`kbt_strategy_run`),

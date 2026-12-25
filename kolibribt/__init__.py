@@ -67,7 +67,7 @@ from .options import (
     simulate_options,
 )
 
-__version__ = "0.11.9"
+__version__ = "0.11.10"
 __all__ = [
     "prepare_signals",
     "simulate",

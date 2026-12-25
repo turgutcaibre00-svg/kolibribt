@@ -238,6 +238,25 @@ def io_table_to_json(path: str, fmt: str) -> str:
     return buf.raw[: int(need.value)].decode("utf-8")
 
 
+def wf_splits(n_days, train_days, test_days, anchored):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_walk_forward_splits"):
+        return None
+    if not getattr(lib, "_kbt_wf_cfg", False):
+        vp, sz, i64 = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int64
+        lib.kbt_walk_forward_splits.argtypes = [i64, i64, i64, ctypes.c_int32, vp, vp, vp, vp, sz]
+        lib.kbt_walk_forward_splits.restype = i64
+        lib._kbt_wf_cfg = True
+    cap = max(1, int(n_days))
+    ts = np.empty(cap, dtype=np.int64); tl = np.empty(cap, dtype=np.int64)
+    xs = np.empty(cap, dtype=np.int64); xl = np.empty(cap, dtype=np.int64)
+    n = int(lib.kbt_walk_forward_splits(int(n_days), int(train_days), int(test_days), int(bool(anchored)),
+        ts.ctypes.data, tl.ctypes.data, xs.ctypes.data, xl.ctypes.data, cap))
+    if n < 0:
+        raise ValueError("train_days and test_days must be >= 1")
+    return [(int(ts[i]), int(ts[i] + tl[i]), int(xs[i]), int(xs[i] + xl[i])) for i in range(n)]
+
+
 def strategy_available() -> bool:
     lib = load_library()
     return lib is not None and hasattr(lib, "kbt_strategy_run")

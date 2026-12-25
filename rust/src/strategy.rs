@@ -115,3 +115,34 @@ pub unsafe extern "C" fn kbt_strategy_run(
 #[no_mangle] pub unsafe extern "C" fn kbt_free_f64(p: *mut f64, len: usize) { let _ = Vec::from_raw_parts(p, len, len); }
 #[no_mangle] pub unsafe extern "C" fn kbt_free_i64(p: *mut i64, len: usize) { let _ = Vec::from_raw_parts(p, len, len); }
 #[no_mangle] pub unsafe extern "C" fn kbt_free_i32(p: *mut i32, len: usize) { let _ = Vec::from_raw_parts(p, len, len); }
+
+/// Walk-forward rolling/anchored window index pairs.
+/// Returns number of pairs written, or -1 on invalid input.
+#[no_mangle]
+pub unsafe extern "C" fn kbt_walk_forward_splits(
+    n_days: i64, train_days: i64, test_days: i64, anchored: i32,
+    out_train_start: *mut i64, out_train_len: *mut i64,
+    out_test_start: *mut i64, out_test_len: *mut i64, cap: usize,
+) -> i64 {
+    if train_days < 1 || test_days < 1 || n_days < 1 { return -1; }
+    let mut count = 0usize;
+    let mut test_start = train_days;
+    while test_start < n_days {
+        let test_end = (test_start + test_days).min(n_days);
+        if test_start >= test_end { break; }
+        if count >= cap { break; }
+        let (ts, tl) = if anchored != 0 {
+            (0, test_start)
+        } else {
+            ((test_start - train_days).max(0), test_start - (test_start - train_days).max(0))
+        };
+        *out_train_start.add(count) = ts;
+        *out_train_len.add(count) = tl;
+        *out_test_start.add(count) = test_start;
+        *out_test_len.add(count) = test_end - test_start;
+        count += 1;
+        test_start += test_days;
+        if test_end >= n_days { break; }
+    }
+    count as i64
+}

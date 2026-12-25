@@ -351,6 +351,15 @@ def walk_forward_splits(n_days: int, train_days: int, test_days: int, *, anchore
     """
     if train_days < 1 or test_days < 1:
         raise ValueError("train_days and test_days must be >= 1")
+    if _use_rust():
+        try:
+            pairs = _rust.wf_splits(n_days, train_days, test_days, anchored)
+        except Exception:
+            pairs = None
+        if pairs is not None:
+            for a, b, c, d in pairs:
+                yield np.arange(a, b, dtype=int), np.arange(c, d, dtype=int)
+            return
     start = 0
     for test_start in range(train_days, n_days, test_days):
         test_end = min(n_days, test_start + test_days)
