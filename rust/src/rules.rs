@@ -607,6 +607,26 @@ fn parse_with(expr: &str, columns: &[String], params: &[String]) -> Result<(Expr
     Ok((ast, p.used_cols, p.used_params, flags))
 }
 
+pub fn eval_rule_mask(
+    expr: &str,
+    columns: &[String],
+    col_data: &[&[f64]],
+    params: &[String],
+    param_vals: &[f64],
+    n: usize,
+) -> Result<Vec<u8>, String> {
+    let (ast, _, _, _) = parse_with(expr, columns, params)?;
+    let env = Eval { n, cols: col_data.to_vec(), params: param_vals };
+    let val = eval_expr(&ast, &env)?;
+    match val {
+        Val::Scalar(_) => Err("rule expression must produce a bar-aligned array".into()),
+        Val::Arr(a) => {
+            if a.len() != n { return Err("rule output length mismatch".into()); }
+            Ok(a.into_iter().map(|v| if v.is_nan() { 0 } else { (v != 0.0) as u8 }).collect())
+        }
+    }
+}
+
 unsafe fn cstr(p: *const c_char) -> Result<String, String> {
     if p.is_null() { return Err("null string".into()); }
     CStr::from_ptr(p).to_str().map(|s| s.to_string()).map_err(|_| "invalid UTF-8".to_string())

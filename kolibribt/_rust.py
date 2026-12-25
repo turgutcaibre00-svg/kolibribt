@@ -238,6 +238,114 @@ def io_table_to_json(path: str, fmt: str) -> str:
     return buf.raw[: int(need.value)].decode("utf-8")
 
 
+def strategy_available() -> bool:
+    lib = load_library()
+    return lib is not None and hasattr(lib, "kbt_strategy_run")
+
+
+def _configure_strategy(lib: ctypes.CDLL) -> None:
+    if not hasattr(lib, "kbt_strategy_run"):
+        return
+    vp, sz, f64, i64 = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_double, ctypes.c_int64
+    lib.kbt_strategy_run.argtypes = (
+        [vp, sz] * 4 + [sz, sz, vp, vp, sz, vp, vp, vp, sz]
+        + [f64] * 6 + [f64, f64, i64] + [ctypes.c_int32, f64, ctypes.c_int32, f64, i64]
+        + [f64, f64, ctypes.c_int32] + [vp] * 8 + [vp, vp, vp, vp, vp, sz]
+    )
+    lib.kbt_strategy_run.restype = ctypes.c_int
+    lib.kbt_free_f64.argtypes = [vp, sz]; lib.kbt_free_f64.restype = None
+    lib.kbt_free_i64.argtypes = [vp, sz]; lib.kbt_free_i64.restype = None
+    lib.kbt_free_i32.argtypes = [vp, sz]; lib.kbt_free_i32.restype = None
+
+
+def _take_f64(ptr, n):
+    if not ptr or not ptr.value or n <= 0:
+        return np.empty(0, dtype=np.float64)
+    arr = np.ctypeslib.as_array(ctypes.cast(ctypes.c_void_p(ptr.value), ctypes.POINTER(ctypes.c_double)), shape=(n,)).copy()
+    return arr
+
+
+def _take_i64(ptr, n):
+    if not ptr or not ptr.value or n <= 0:
+        return np.empty(0, dtype=np.int64)
+    return np.ctypeslib.as_array(ctypes.cast(ctypes.c_void_p(ptr.value), ctypes.POINTER(ctypes.c_int64)), shape=(n,)).copy()
+
+
+def _take_i32(ptr, n):
+    if not ptr or not ptr.value or n <= 0:
+        return np.empty(0, dtype=np.int32)
+    return np.ctypeslib.as_array(ctypes.cast(ctypes.c_void_p(ptr.value), ctypes.POINTER(ctypes.c_int32)), shape=(n,)).copy()
+
+
+def strategy_run(
+    frame, columns, rule_strings, param_names, param_values, day_end,
+    contracts, sl_stop, tp_stop, fee_frac, slip_frac, init_cash,
+    trail_frac, be_trigger_frac, max_bars, sizing_mode, size_value,
+    entry_order_type, entry_offset_frac, entry_ttl, partial_frac, tp2_frac,
+    record_trades,
+):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_strategy_run"):
+        raise RuntimeError("Rust strategy runner unavailable")
+    _configure_strategy(lib)
+    n = int(np.asarray(frame["close"]).reshape(-1).shape[0])
+    base = ["open", "high", "low", "close"]
+    names = base + [k for k in columns if k not in base]
+    arrays = []
+    for name in names:
+        a = frame[name] if name in base else columns[name]
+        arrays.append(np.ascontiguousarray(np.asarray(a, dtype=np.float64).reshape(-1)))
+    if any(a.shape[0] != n for a in arrays):
+        raise ValueError("columns must have the same length")
+    ptrs = (ctypes.c_void_p * len(arrays))(*[int(a.ctypes.data) for a in arrays])
+    c_names = (ctypes.c_char_p * len(names))(*[nm.encode() for nm in names])
+    p_names = [str(x) for x in param_names]
+    p_arr = (ctypes.c_char_p * len(p_names))(*[nm.encode() for nm in p_names]) if p_names else None
+    p_vals = np.ascontiguousarray(np.asarray(param_values, dtype=np.float64)) if param_values else np.zeros(0)
+    de = np.ascontiguousarray(np.asarray(day_end, dtype=np.int64).reshape(-1))
+    nd = de.shape[0]
+    rules_enc = [str(x or "").encode("utf-8") for x in rule_strings]
+    outs = [ctypes.c_void_p() for _ in range(8)]
+    nt = ctypes.c_int64(0); dd = ctypes.c_double(0.0); dur = ctypes.c_int64(0); cap = ctypes.c_size_t(0)
+    err = ctypes.create_string_buffer(1024)
+    rc = lib.kbt_strategy_run(
+        rules_enc[0], len(rules_enc[0]), rules_enc[1], len(rules_enc[1]),
+        rules_enc[2], len(rules_enc[2]), rules_enc[3], len(rules_enc[3]),
+        n, len(arrays), ctypes.cast(c_names, ctypes.c_void_p), ctypes.cast(ptrs, ctypes.c_void_p),
+        len(p_names), ctypes.cast(p_arr, ctypes.c_void_p) if p_arr else 0,
+        int(p_vals.ctypes.data) if len(p_vals) else 0,
+        de.ctypes.data, nd,
+        float(contracts), float(sl_stop), float(tp_stop), float(fee_frac), float(slip_frac), float(init_cash),
+        float(trail_frac), float(be_trigger_frac), int(max_bars),
+        int(sizing_mode), float(size_value), int(entry_order_type), float(entry_offset_frac), int(entry_ttl),
+        float(partial_frac), float(tp2_frac), 1 if record_trades else 0,
+        *[ctypes.byref(x) for x in outs],
+        ctypes.byref(nt), ctypes.byref(dd), ctypes.byref(dur), ctypes.byref(cap),
+        err, len(err),
+    )
+    if rc != 0:
+        raise ValueError(err.value.decode("utf-8", "replace") or "strategy run error")
+    k = int(nt.value); c = int(cap.value)
+    day_eq = _take_f64(outs[0], nd)
+    pnls = _take_f64(outs[1], c)[:k].copy()
+    ei = _take_i64(outs[2], c)[:k].copy()
+    xi = _take_i64(outs[3], c)[:k].copy()
+    ep = _take_f64(outs[4], c)[:k].copy()
+    xp = _take_f64(outs[5], c)[:k].copy()
+    side = _take_i32(outs[6], c)[:k].copy().astype(np.int8)
+    reason = _take_i32(outs[7], c)[:k].copy().astype(np.int8)
+    lib.kbt_free_f64(outs[0], nd); lib.kbt_free_f64(outs[1], c)
+    lib.kbt_free_i64(outs[2], c); lib.kbt_free_i64(outs[3], c)
+    lib.kbt_free_f64(outs[4], c); lib.kbt_free_f64(outs[5], c)
+    lib.kbt_free_i32(outs[6], c); lib.kbt_free_i32(outs[7], c)
+    return {
+        "day_eq": day_eq, "pnls": pnls, "entry_idx": ei, "exit_idx": xi,
+        "entry_price": ep, "exit_price": xp, "side": side, "reason": reason,
+        "n_trades": k, "max_drawdown_pct": float(dd.value),
+        "max_drawdown_duration_bars": int(dur.value),
+    }
+
+
 def io_csv_available() -> bool:
     lib = load_library()
     return lib is not None and hasattr(lib, "kbt_io_csv_to_json")

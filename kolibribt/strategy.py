@@ -888,6 +888,49 @@ class Strategy:
         symbol: str | None = None,
     ) -> Result:
         n = int(ctx["n"])
+        if _rust.backend() == "rust" and _rust.strategy_available() and all(
+            self._rules.get(k) is None or isinstance(self._rules.get(k), str)
+            for k in ("long_entry", "short_entry", "long_exit", "short_exit")
+        ):
+            sl_r, tp_r, fee_r, slip_r, trail_r, be_r = self._fractions(ctx, params)
+            otype_r, off_r, ttl_r, pfrac_r, tp2_r = self._order_and_partial(ctx)
+            size_val_r = self.sizing_value if self.sizing_value is not None else float(self.contracts)
+            size_mode_map = {"fixed": 0, "risk": 1, "notional": 2, "leverage": 3}
+            order_map = {"market": 0, "limit": 1, "stop": 2}
+            rule_strings = [self._rules.get(k) or "" for k in ("long_entry", "long_exit", "short_entry", "short_exit")]
+            p_values = []
+            missing = None
+            for pn in param_names:
+                if pn not in params:
+                    missing = pn
+                    break
+                p_values.append(float(params[pn]))
+            if missing is None:
+                try:
+                    out_r = _rust.strategy_run(
+                        ctx["frame"], ctx["columns"], rule_strings, param_names, p_values, ctx["day_end"],
+                        float(self.contracts), float(sl_r), float(tp_r), float(fee_r), float(slip_r), float(self.init_cash),
+                        float(trail_r), float(be_r), int(self.max_bars),
+                        size_mode_map.get(self.sizing_mode, 0), float(size_val_r),
+                        order_map.get(otype_r, 0), float(off_r), int(ttl_r),
+                        float(pfrac_r), float(tp2_r), bool(record_trades),
+                    )
+                    trade_arrays = None
+                    if record_trades:
+                        trade_arrays = {k2: out_r[k2] for k2 in ("entry_idx", "exit_idx", "entry_price", "exit_price", "side", "reason")}
+                    return Result(
+                        name=name or self.name, params=params,
+                        day_eq=out_r["day_eq"] / float(self.init_cash), pnls=out_r["pnls"],
+                        n_trades=out_r["n_trades"], max_drawdown_pct=float(out_r["max_drawdown_pct"]),
+                        max_drawdown_duration_bars=int(out_r["max_drawdown_duration_bars"]),
+                        init_cash=float(self.init_cash), day_labels=ctx.get("day_labels"),
+                        n_bars=n,
+                        extra={"sl_stop": sl_r, "tp_stop": tp_r, "fee_frac": fee_r, "slip_frac": slip_r, "trail_frac": trail_r, "be_trigger_frac": be_r},
+                        trade_arrays=trade_arrays, symbol=symbol,
+                    )
+                except Exception as exc:
+                    if "RuleError" in type(exc).__name__ or "missing" in str(exc):
+                        raise
         bits = {k: self._bits_for_rule(k, ctx, params, param_names) for k in ("long_entry", "short_entry", "long_exit", "short_exit")}
         le = bits["long_entry"]
         se = bits["short_entry"]

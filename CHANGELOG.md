@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.9
+- Rust strategy runner (`rust/src/strategy.rs`): single-symbol rule-string ->
+  bitset -> advanced kernel orchestration via C ABI (`kbt_strategy_run`),
+  Rust-managed output buffers + free functions. `Strategy._run_one` dispatches
+  here when backend=rust (rules strings, full advanced/sizing/trade-log config);
+  Python fallback retained. Sweep/walk-forward/multi-symbol now execute their
+  per-config/per-symbol runs through the Rust strategy core; outer loops remain
+  thin Python for now.
+- Rust-vs-Python parity: golden snapshots and full 47-test suite pass on Rust
+  and numba fallback.
+
 ## 0.11.8
 - Strategy `from_signals` dispatches its fast bit kernel to the Rust core
   (`kbt_simulate_fast_bits`) when backend=rust; numba fallback retained.

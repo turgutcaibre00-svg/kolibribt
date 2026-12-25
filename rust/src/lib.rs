@@ -11,6 +11,7 @@ pub mod metrics;
 pub mod validation;
 pub mod io_csv;
 pub mod io_parquet;
+pub mod strategy;
 
 #[inline(always)]
 fn next_set_bit(bits: &[u64], n: usize, start: usize) -> usize {
