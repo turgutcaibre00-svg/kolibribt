@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.4
+- Pure-Rust validation core (`rust/src/validation.rs`): expected max Sharpe,
+  deflated Sharpe ratio, PBO/CSCV, circular block-bootstrap Monte Carlo.
+  Rust C ABI + Python dispatch in `validation.py` with NumPy fallback.
+- Parity test for deterministic validation functions (expected max Sharpe + DSR).
+  `walk_forward_splits` helper remains a tiny Python generator (index slicing).
+- Tests: 43 passed Rust; Numba fallback; Rust unit tests 9 passed.
+
 ## 0.11.3
 - Pure-Rust metrics core (`rust/src/metrics.rs`): daily returns, Sharpe, Sortino,
   max drawdown/duration, Calmar, total return, CAGR, profit factor, trade stats,

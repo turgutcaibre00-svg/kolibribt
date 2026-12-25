@@ -12,6 +12,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from .metrics import TRADING_DAYS_PER_YEAR, max_drawdown, sharpe
+from . import _rust
 
 __all__ = [
     "expected_max_sharpe",
@@ -24,8 +25,14 @@ __all__ = [
 _STD_NORMAL = NormalDist()
 
 
+def _use_rust() -> bool:
+    return _rust.backend() == "rust" and _rust.validation_available()
+
+
 def expected_max_sharpe(var_sr: float, n_trials: int, mean_sharpe: float = 0.0) -> float:
     """Expected maximum Sharpe ratio under the null (Bailey & Lopez de Prado)."""
+    if _use_rust():
+        return _rust.val_expected_max_sharpe(var_sr, n_trials, mean_sharpe)
     if n_trials <= 1 or var_sr <= 0.0:
         return float(mean_sharpe)
     gamma = 0.5772156649015329  # Euler-Mascheroni
@@ -64,6 +71,17 @@ def deflated_sharpe_ratio(
         "sufficient_sample": False,
     }
     if len(x) < 3:
+        return base
+    if _use_rust():
+        out = _rust.val_dsr(x, n_trials, var_sr, skew=skew, kurtosis=kurtosis)
+        base.update({
+            "dsr": float(out[0]) if np.isfinite(out[0]) else None,
+            "sr_hat": float(out[1]) if np.isfinite(out[1]) else None,
+            "sr0": float(out[2]) if np.isfinite(out[2]) else None,
+            "skew": float(out[3]) if np.isfinite(out[3]) else None,
+            "kurtosis": float(out[4]) if np.isfinite(out[4]) else None,
+            "sufficient_sample": bool(out[6] >= 1.0),
+        })
         return base
     sd = float(np.std(x, ddof=1))
     if sd <= 1e-12:
@@ -141,6 +159,28 @@ def pbo_cscv(
             "n_splits": S,
             "n_combos": 0,
             "note": "insufficient data for CSCV",
+        }
+    if _use_rust():
+        out = _rust.val_pbo(mat, S, purge_days, embargo_days, max_combos, seed)
+        n_combos = int(round(float(out[4]))) if np.isfinite(out[4]) else 0
+        if n_combos == 0 or not np.isfinite(out[0]):
+            return {
+                "pbo": None,
+                "n_trials": int(N),
+                "n_days": int(T),
+                "n_splits": S,
+                "n_combos": 0,
+                "note": "no valid CSCV combinations",
+            }
+        return {
+            "pbo": float(out[0]),
+            "n_trials": int(N),
+            "n_days": int(T),
+            "n_splits": S,
+            "n_combos": n_combos,
+            "mean_logit": float(out[5]) if np.isfinite(out[5]) else None,
+            "median_logit": float(out[6]) if np.isfinite(out[6]) else None,
+            "lambda_median": float(out[7]) if np.isfinite(out[7]) else None,
         }
     edges = np.linspace(0, T, S + 1).astype(int)
     blocks = [np.arange(edges[i], edges[i + 1]) for i in range(S)]
@@ -238,6 +278,27 @@ def monte_carlo(
         }
     block = int(block_days) if block_days and block_days > 0 else max(1, int(round(math.sqrt(n))))
     block = max(1, min(block, n))
+    if _use_rust():
+        stats, samples = _rust.val_monte_carlo(rets, n_paths, block, int(seed), int(sample_paths or 0))
+        out = {
+            "n_paths": int(round(float(stats[0]))),
+            "n_days": int(n),
+            "block_days": int(round(float(stats[2]))),
+            "seed": int(seed),
+            "sharpe_p05": float(stats[4]),
+            "sharpe_p50": float(stats[5]),
+            "sharpe_p95": float(stats[6]),
+            "return_pct_p05": float(stats[7]),
+            "return_pct_p50": float(stats[8]),
+            "return_pct_p95": float(stats[9]),
+            "max_dd_pct_p50": float(stats[10]),
+            "max_dd_pct_p95": float(stats[11]),
+            "prob_positive": float(stats[12]),
+        }
+        if sample_paths and sample_paths > 0 and samples is not None:
+            out["sample_paths"] = samples
+            out["band_days"] = n
+        return out
     rng = np.random.default_rng(int(seed))
     n_blocks = int(math.ceil(n / block))
     starts = rng.integers(0, n, size=(n_paths, n_blocks))

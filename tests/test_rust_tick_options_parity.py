@@ -282,3 +282,21 @@ def test_metrics_rust_matches_python():
                 assert rv is None, (k, kk, rv)
             else:
                 assert rv == pytest.approx(pv, rel=1e-9, abs=1e-9), (k, kk, rv, pv)
+
+
+def test_validation_rust_matches_python_deterministic():
+    _require_native()
+    rng = np.random.default_rng(5)
+    rets = rng.normal(0.0005, 0.01, 500)
+    r = _with_backend("rust", lambda: (
+        kbt.validation.expected_max_sharpe(0.01, 10, 0.0),
+        kbt.validation.deflated_sharpe_ratio(rets, n_trials=5, var_sr=0.01),
+    ))
+    p = _with_backend("numba", lambda: (
+        kbt.validation.expected_max_sharpe(0.01, 10, 0.0),
+        kbt.validation.deflated_sharpe_ratio(rets, n_trials=5, var_sr=0.01),
+    ))
+    assert r[0] == pytest.approx(p[0], rel=1e-7, abs=1e-9)
+    for key in ("dsr", "sr_hat", "sr0", "skew", "kurtosis"):
+        assert r[1][key] == pytest.approx(p[1][key], rel=1e-6, abs=1e-8), key
+    assert r[1]["sufficient_sample"] == p[1]["sufficient_sample"]

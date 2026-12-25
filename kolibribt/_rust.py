@@ -210,6 +210,76 @@ def _configure(lib: ctypes.CDLL) -> None:
             getattr(lib, _name).restype = None
 
 
+def validation_available() -> bool:
+    lib = load_library()
+    return lib is not None and hasattr(lib, "kbt_val_dsr")
+
+
+def _configure_validation(lib: ctypes.CDLL) -> None:
+    if not hasattr(lib, "kbt_val_dsr"):
+        return
+    vp, sz, f64, i64 = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_double, ctypes.c_int64
+    lib.kbt_val_expected_max_sharpe.argtypes = [f64, i64, f64, vp]
+    lib.kbt_val_dsr.argtypes = [vp, sz, i64, f64, f64, f64, ctypes.c_int32, ctypes.c_int32, vp]
+    lib.kbt_val_monte_carlo.argtypes = [vp, sz, sz, sz, ctypes.c_uint64, sz, vp, vp]
+    lib.kbt_val_pbo.argtypes = [vp, sz, sz, i64, sz, sz, sz, ctypes.c_uint64, vp]
+    for n in ("kbt_val_expected_max_sharpe", "kbt_val_dsr", "kbt_val_monte_carlo", "kbt_val_pbo"):
+        getattr(lib, n).restype = None
+
+
+def _val_lib():
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_val_dsr"):
+        raise RuntimeError("Rust validation unavailable")
+    _configure_validation(lib)
+    return lib
+
+
+def val_expected_max_sharpe(var_sr, n_trials, mean_sharpe=0.0):
+    lib = _val_lib()
+    out = ctypes.c_double(0.0)
+    lib.kbt_val_expected_max_sharpe(float(var_sr), int(n_trials), float(mean_sharpe), ctypes.byref(out))
+    return float(out.value)
+
+
+def val_dsr(returns, n_trials, var_sr, skew=None, kurtosis=None):
+    lib = _val_lib()
+    a = _f64(returns)
+    out = np.empty(7, dtype=np.float64)
+    use_skew = 0 if skew is None else 1
+    use_kurt = 0 if kurtosis is None else 1
+    lib.kbt_val_dsr(a.ctypes.data, a.shape[0], int(n_trials), float(var_sr),
+                    float(skew) if skew is not None else 0.0,
+                    float(kurtosis) if kurtosis is not None else 0.0,
+                    use_skew, use_kurt, out.ctypes.data)
+    return out
+
+
+def val_monte_carlo(rets, n_paths, block_days, seed, sample_paths=0):
+    lib = _val_lib()
+    a = _f64(rets)
+    n = a.shape[0]
+    stats = np.empty(13, dtype=np.float64)
+    k = min(int(sample_paths), int(n_paths)) if sample_paths else 0
+    samples = np.empty((k, n), dtype=np.float64) if k > 0 else None
+    lib.kbt_val_monte_carlo(
+        a.ctypes.data, n, int(n_paths), int(block_days), ctypes.c_uint64(int(seed)),
+        int(sample_paths), stats.ctypes.data,
+        int(samples.ctypes.data) if samples is not None else 0,
+    )
+    return stats, samples
+
+
+def val_pbo(mat, n_splits, purge_days, embargo_days, max_combos, seed):
+    lib = _val_lib()
+    a = np.ascontiguousarray(np.asarray(mat, dtype=np.float64))
+    t, n_trials = a.shape
+    out = np.empty(8, dtype=np.float64)
+    lib.kbt_val_pbo(a.ctypes.data, t, n_trials, int(n_splits), int(purge_days), int(embargo_days),
+                    int(max_combos), ctypes.c_uint64(int(seed)), out.ctypes.data)
+    return out
+
+
 def metrics_available() -> bool:
     lib = load_library()
     return lib is not None and hasattr(lib, "kbt_metric_sharpe")
