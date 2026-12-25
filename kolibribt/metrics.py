@@ -17,6 +17,8 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from . import _rust
+
 __all__ = [
     "daily_returns",
     "sharpe",
@@ -56,9 +58,15 @@ def _round(x: Any, digits: int = 4) -> float | None:
     return round(v, digits) if v is not None else None
 
 
+def _use_rust() -> bool:
+    return _rust.backend() == "rust" and _rust.metrics_available()
+
+
 def daily_returns(day_eq: Any, base: float = 1.0) -> np.ndarray:
     """Simple returns of day-end equity (first return against ``base``)."""
     eq = np.asarray(day_eq, dtype=np.float64).reshape(-1)
+    if _use_rust():
+        return _rust.metric_daily_returns(eq, float(base))
     if len(eq) == 0:
         return np.zeros(0, dtype=np.float64)
     prev = np.concatenate(([base], eq[:-1]))
@@ -75,6 +83,9 @@ def _is_constant(x: np.ndarray) -> bool:
 def sharpe(returns: Any, periods_per_year: float = TRADING_DAYS_PER_YEAR, rf: float = 0.0) -> float | None:
     """Annualised Sharpe ratio (sample std ddof=1)."""
     x = np.asarray(returns, dtype=np.float64).reshape(-1)
+    if _use_rust():
+        v = _rust.metric_scalar("kbt_metric_sharpe", x, periods_per_year, rf)
+        return None if math.isnan(v) else v
     x = x[np.isfinite(x)] - rf
     if len(x) < 2:
         return None
@@ -88,6 +99,9 @@ def sharpe(returns: Any, periods_per_year: float = TRADING_DAYS_PER_YEAR, rf: fl
 def sortino(returns: Any, periods_per_year: float = TRADING_DAYS_PER_YEAR) -> float | None:
     """Annualised Sortino ratio (downside deviation below 0)."""
     x = np.asarray(returns, dtype=np.float64).reshape(-1)
+    if _use_rust():
+        v = _rust.metric_scalar("kbt_metric_sortino", x, periods_per_year)
+        return None if math.isnan(v) else v
     x = x[np.isfinite(x)]
     if len(x) < 2:
         return None
@@ -101,6 +115,8 @@ def sortino(returns: Any, periods_per_year: float = TRADING_DAYS_PER_YEAR) -> fl
 def max_drawdown(day_eq: Any) -> float:
     """Maximum drawdown of the day-end equity curve as a positive percentage."""
     eq = np.asarray(day_eq, dtype=np.float64).reshape(-1)
+    if _use_rust():
+        return _rust.metric_scalar("kbt_metric_max_drawdown", eq)
     if len(eq) == 0:
         return 0.0
     peak = np.maximum.accumulate(eq)
@@ -112,6 +128,8 @@ def max_drawdown(day_eq: Any) -> float:
 def drawdown_duration(day_eq: Any) -> int:
     """Longest peak-to-recovery span in daily observations."""
     eq = np.asarray(day_eq, dtype=np.float64).reshape(-1)
+    if _use_rust():
+        return _rust.metric_drawdown_duration(eq)
     if len(eq) == 0:
         return 0
     peak = np.maximum.accumulate(eq)
@@ -134,6 +152,9 @@ def drawdown_duration(day_eq: Any) -> int:
 def calmar(day_eq: Any, periods_per_year: float = TRADING_DAYS_PER_YEAR) -> float | None:
     """CAGR / max drawdown of the day-end equity curve."""
     eq = np.asarray(day_eq, dtype=np.float64).reshape(-1)
+    if _use_rust():
+        v = _rust.metric_scalar("kbt_metric_calmar", eq, periods_per_year)
+        return None if math.isnan(v) else v
     if len(eq) < 2 or eq[-1] <= 0 or eq[0] <= 0:
         return None
     mdd = max_drawdown(eq) / 100.0
@@ -149,6 +170,8 @@ def calmar(day_eq: Any, periods_per_year: float = TRADING_DAYS_PER_YEAR) -> floa
 def total_return(day_eq: Any) -> float:
     """Total return of the day-end equity curve in percent."""
     eq = np.asarray(day_eq, dtype=np.float64).reshape(-1)
+    if _use_rust():
+        return _rust.metric_scalar("kbt_metric_total_return", eq)
     if len(eq) == 0:
         return 0.0
     return float((eq[-1] - 1.0) * 100.0)
@@ -157,6 +180,9 @@ def total_return(day_eq: Any) -> float:
 def cagr(day_eq: Any, periods_per_year: float = TRADING_DAYS_PER_YEAR) -> float | None:
     """Compound annual growth rate (fraction) from day-end equity."""
     eq = np.asarray(day_eq, dtype=np.float64).reshape(-1)
+    if _use_rust():
+        v = _rust.metric_scalar("kbt_metric_cagr", eq, periods_per_year)
+        return None if math.isnan(v) else v
     if len(eq) < 2 or eq[-1] <= 0 or eq[0] <= 0:
         return None
     try:
@@ -167,6 +193,9 @@ def cagr(day_eq: Any, periods_per_year: float = TRADING_DAYS_PER_YEAR) -> float 
 
 def profit_factor(pnls: Any) -> float | None:
     arr = np.asarray(pnls, dtype=np.float64).reshape(-1)
+    if _use_rust():
+        v = _rust.metric_scalar("kbt_metric_profit_factor", arr)
+        return None if math.isnan(v) else v
     arr = arr[np.isfinite(arr)]
     if len(arr) == 0:
         return None
@@ -179,6 +208,8 @@ def profit_factor(pnls: Any) -> float | None:
 
 def trade_stats(pnls: Any) -> dict[str, Any]:
     arr = np.asarray(pnls, dtype=np.float64).reshape(-1)
+    if _use_rust():
+        return _rust.metric_trade_stats(arr)
     arr = arr[np.isfinite(arr)]
     n = int(len(arr))
     if n == 0:
@@ -298,6 +329,8 @@ def drawdowns_table(day_eq: Any, day_labels: Sequence[str] | None = None) -> lis
 def distribution_stats(returns: Any) -> dict[str, Any]:
     """Skewness, kurtosis (non-excess), VaR/CVaR 95% and best/worst day (%) of returns."""
     x = np.asarray(returns, dtype=np.float64).reshape(-1)
+    if _use_rust():
+        return _rust.metric_distribution_stats(x)
     x = x[np.isfinite(x)]
     if len(x) == 0:
         return {"skew": None, "kurtosis": None, "var95_pct": None, "cvar95_pct": None, "best_day_pct": None, "worst_day_pct": None}
@@ -326,6 +359,8 @@ def distribution_stats(returns: Any) -> dict[str, Any]:
 def alpha_beta(returns: Any, benchmark_returns: Any, periods_per_year: float = TRADING_DAYS_PER_YEAR) -> dict[str, Any]:
     """CAPM alpha (annualised %, rf=0), beta, correlation and information ratio."""
     r = np.asarray(returns, dtype=np.float64).reshape(-1)
+    if _use_rust():
+        return _rust.metric_alpha_beta(r, np.asarray(benchmark_returns, dtype=np.float64).reshape(-1), periods_per_year)
     b = np.asarray(benchmark_returns, dtype=np.float64).reshape(-1)
     n = min(len(r), len(b))
     r, b = r[:n], b[:n]

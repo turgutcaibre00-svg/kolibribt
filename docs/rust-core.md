@@ -11,6 +11,7 @@ C ABI shared library (`kolibribt/_native/libkolibribt_core.so|dylib|dll`).
 | `rust/src/lib.rs` | bar bitset scan, fast simulator, parallel threshold sweep, advanced bar kernel (trailing/breakeven/time/partial/sizing/limit-stop) |
 | `rust/src/tick.rs` | microprice, spread, OBI, depth imbalance, OFI, trade-flow imbalance, trade delta, depth VWAP, tick/quote & L2 depth-sweep simulators |
 | `rust/src/indicators.rs` | technical indicators: shift/diff/change, rolling mean/std/min/max, zscore, ema/wma/rsi, true range/ATR, VWAP, Bollinger, cross, clip |
+| `rust/src/metrics.rs` | daily returns, Sharpe/Sortino/Calmar, drawdown/duration, profit factor, trade & distribution stats, alpha/beta |
 | `rust/src/rules.rs` | safe rule DSL parser/validator/evaluator (float64 arrays, functions/indicators, bitset output) |
 | `rust/src/options.rs` | Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, multi-leg options backtester |
 | `rust/src/bin/kolibri_rs.rs` | pure-Rust CLI benchmark binary (`kolibri_rs bench`) |

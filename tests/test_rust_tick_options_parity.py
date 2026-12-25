@@ -237,3 +237,48 @@ def test_rules_rust_matches_numba():
     for bad in ("unknown > 1.0", "__import__('os').system('ls')", "dev > missing_param"):
         with pytest.raises(Exception):
             compile_expression(bad, cols.keys(), ["thr"])
+
+
+def test_metrics_rust_matches_python():
+    _require_native()
+    rng = np.random.default_rng(55)
+    eq = 1.0 + np.cumsum(rng.normal(0.001, 0.01, 500)) / 10.0
+    eq = np.maximum(eq, 0.2)
+    pnls = rng.normal(5.0, 20.0, 300)
+    rets = kbt.metrics.daily_returns(eq)
+    bench = 1.0 + np.cumsum(rng.normal(0.0005, 0.008, 500)) / 10.0
+    brets = kbt.metrics.daily_returns(bench)
+    keys = ["sharpe", "sortino", "max_drawdown", "drawdown_duration", "calmar", "total_return",
+            "cagr", "profit_factor", "trade_stats", "distribution_stats"]
+    def run():
+        out = {
+            "daily_returns": kbt.metrics.daily_returns(eq),
+            "sharpe": kbt.metrics.sharpe(rets),
+            "sortino": kbt.metrics.sortino(rets),
+            "max_drawdown": kbt.metrics.max_drawdown(eq),
+            "drawdown_duration": kbt.metrics.drawdown_duration(eq),
+            "calmar": kbt.metrics.calmar(eq),
+            "total_return": kbt.metrics.total_return(eq),
+            "cagr": kbt.metrics.cagr(eq),
+            "profit_factor": kbt.metrics.profit_factor(pnls),
+            "trade_stats": kbt.metrics.trade_stats(pnls),
+            "distribution_stats": kbt.metrics.distribution_stats(rets),
+            "alpha_beta": kbt.metrics.alpha_beta(rets, brets),
+        }
+        return out
+    r = _with_backend("rust", run)
+    p = _with_backend("numba", run)
+    np.testing.assert_allclose(r["daily_returns"], p["daily_returns"], rtol=1e-12, atol=1e-12)
+    for k in ("sharpe", "sortino", "max_drawdown", "calmar", "total_return", "cagr", "profit_factor"):
+        if p[k] is None:
+            assert r[k] is None
+        else:
+            assert r[k] == pytest.approx(p[k], rel=1e-10, abs=1e-10), k
+    assert r["drawdown_duration"] == p["drawdown_duration"]
+    for k in ("trade_stats", "distribution_stats", "alpha_beta"):
+        for kk, pv in p[k].items():
+            rv = r[k][kk]
+            if pv is None:
+                assert rv is None, (k, kk, rv)
+            else:
+                assert rv == pytest.approx(pv, rel=1e-9, abs=1e-9), (k, kk, rv, pv)

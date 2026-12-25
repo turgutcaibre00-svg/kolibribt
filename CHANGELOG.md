@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.3
+- Pure-Rust metrics core (`rust/src/metrics.rs`): daily returns, Sharpe, Sortino,
+  max drawdown/duration, Calmar, total return, CAGR, profit factor, trade stats,
+  distribution stats (VaR/CVaR) and alpha/beta. Python `kolibribt.metrics`
+  dispatches to Rust when available; NumPy fallback retained.
+- Rust-vs-Python metrics parity test (all values within 1e-9 / 1e-10).
+- Tests: 42 passed on Rust and Numba fallback; Rust unit tests 8 passed.
+
 ## 0.11.2
 - Pure-Rust rule DSL (`rust/src/rules.rs`): tokenizer, recursive-descent parser,
   name validation (columns/params/function whitelist), arithmetic/comparison/

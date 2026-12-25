@@ -210,6 +210,110 @@ def _configure(lib: ctypes.CDLL) -> None:
             getattr(lib, _name).restype = None
 
 
+def metrics_available() -> bool:
+    lib = load_library()
+    return lib is not None and hasattr(lib, "kbt_metric_sharpe")
+
+
+def _configure_metrics(lib: ctypes.CDLL) -> None:
+    if not hasattr(lib, "kbt_metric_sharpe"):
+        return
+    vp, sz, f64, i64 = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_double, ctypes.c_int64
+    lib.kbt_metric_daily_returns.argtypes = [vp, sz, f64, vp]
+    lib.kbt_metric_sharpe.argtypes = [vp, sz, f64, f64, vp]
+    lib.kbt_metric_sortino.argtypes = [vp, sz, f64, vp]
+    lib.kbt_metric_max_drawdown.argtypes = [vp, sz, vp]
+    lib.kbt_metric_drawdown_duration.argtypes = [vp, sz]
+    lib.kbt_metric_drawdown_duration.restype = i64
+    lib.kbt_metric_calmar.argtypes = [vp, sz, f64, vp]
+    lib.kbt_metric_total_return.argtypes = [vp, sz, vp]
+    lib.kbt_metric_cagr.argtypes = [vp, sz, f64, vp]
+    lib.kbt_metric_profit_factor.argtypes = [vp, sz, vp]
+    lib.kbt_metric_trade_stats.argtypes = [vp, sz, vp]
+    lib.kbt_metric_distribution_stats.argtypes = [vp, sz, vp]
+    lib.kbt_metric_alpha_beta.argtypes = [vp, sz, vp, sz, f64, vp]
+    for n in (
+        "kbt_metric_daily_returns", "kbt_metric_sharpe", "kbt_metric_sortino",
+        "kbt_metric_max_drawdown", "kbt_metric_calmar", "kbt_metric_total_return",
+        "kbt_metric_cagr", "kbt_metric_profit_factor", "kbt_metric_trade_stats",
+        "kbt_metric_distribution_stats", "kbt_metric_alpha_beta",
+    ):
+        getattr(lib, n).restype = None
+
+
+def _metric_lib():
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_metric_sharpe"):
+        raise RuntimeError("Rust metrics unavailable")
+    _configure_metrics(lib)
+    return lib
+
+
+def metric_daily_returns(eq, base=1.0):
+    lib = _metric_lib()
+    a = _f64(eq)
+    n = a.shape[0]
+    out = np.empty(n, dtype=np.float64)
+    lib.kbt_metric_daily_returns(a.ctypes.data, n, float(base), out.ctypes.data)
+    return out
+
+
+def metric_scalar(name, arr, *scalars):
+    lib = _metric_lib()
+    a = _f64(arr)
+    n = a.shape[0]
+    out = ctypes.c_double(0.0)
+    fn = getattr(lib, name)
+    args = [a.ctypes.data, n]
+    for sc in scalars:
+        args.append(float(sc))
+    args.append(ctypes.byref(out))
+    fn(*args)
+    return float(out.value)
+
+
+def metric_drawdown_duration(eq):
+    lib = _metric_lib()
+    a = _f64(eq)
+    return int(lib.kbt_metric_drawdown_duration(a.ctypes.data, a.shape[0]))
+
+
+def metric_trade_stats(pnls):
+    lib = _metric_lib()
+    a = _f64(pnls)
+    o = np.empty(11, dtype=np.float64)
+    lib.kbt_metric_trade_stats(a.ctypes.data, a.shape[0], o.ctypes.data)
+    keys = ("trades", "win_rate", "profit_factor", "expectancy_usd", "avg_trade_usd",
+            "avg_win_usd", "avg_loss_usd", "gross_win_usd", "gross_loss_usd",
+            "net_trade_pnl_usd", "top_trade_pnl_frac")
+    out = {}
+    for i, k in enumerate(keys):
+        v = float(o[i])
+        if k == "trades":
+            out[k] = int(round(v))
+        else:
+            out[k] = None if np.isnan(v) else v
+    return out
+
+
+def metric_distribution_stats(ret):
+    lib = _metric_lib()
+    a = _f64(ret)
+    o = np.empty(6, dtype=np.float64)
+    lib.kbt_metric_distribution_stats(a.ctypes.data, a.shape[0], o.ctypes.data)
+    keys = ("skew", "kurtosis", "var95_pct", "cvar95_pct", "best_day_pct", "worst_day_pct")
+    return {k: (None if np.isnan(float(o[i])) else float(o[i])) for i, k in enumerate(keys)}
+
+
+def metric_alpha_beta(r, b, periods):
+    lib = _metric_lib()
+    aa, bb = _f64(r), _f64(b)
+    o = np.empty(4, dtype=np.float64)
+    lib.kbt_metric_alpha_beta(aa.ctypes.data, aa.shape[0], bb.ctypes.data, bb.shape[0], float(periods), o.ctypes.data)
+    keys = ("alpha_pct", "beta", "correlation", "information_ratio")
+    return {k: (None if np.isnan(float(o[i])) else float(o[i])) for i, k in enumerate(keys)}
+
+
 def rule_available() -> bool:
     lib = load_library()
     return lib is not None and hasattr(lib, "kbt_rule_eval")
