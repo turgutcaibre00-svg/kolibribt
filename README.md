@@ -188,6 +188,28 @@ kbt.from_signals(open_=o, high=h, low=l, close=c,
                  day_end=day_end, sl_stop=0.0005, tp_stop=0.001)
 ```
 
+Additional 0.4 features:
+
+- **Trade log** — `res.trades()` includes entry/exit bar indices, prices, side,
+  exit reason (`stop`, `take_profit`, `signal`, `time`, `end_of_data`), bars
+  held and PnL.
+- **Order/position management** — `.trailing_stop(...)`, `.breakeven(trigger=...)`,
+  `.exit_after_bars(n)`, and `.sizing("fixed"|"risk"|"notional"|"leverage", value)`
+  (risk sizing needs a stop-loss).
+- **Multi-symbol** — `strategy.run({"MNQ": df1, "MES": df2}, day_end=...)` and
+  `sweep`/`random_sweep` across symbols (equal or custom weights; combined
+  daily-return equity, per-symbol trade log).
+- **Rich results & export** — `res.equity()`, `res.returns()`, `res.drawdown()`,
+  `res.monthly_returns()`, `res.drawdowns_table()`, `res.summary()`,
+  `res.validation_report(...)`, `res.export(dir)` (equity/trades parquet,
+  stats.json, tearsheet.html).
+- **Sweeps** — `strategy.random_sweep(data, {"thr": (0.4, 1.4)}, n_samples=200)`;
+  `SweepResult.robustness()` (plateau score via grid neighbours),
+  `top_configs()`, `validation_report()` (PBO via CSCV + DSR across trials),
+  `save(dir)`.
+- **Metrics** — drawdown episodes table, distribution stats (skew/kurtosis,
+  VaR95/CVaR95), alpha/beta/correlation/information ratio vs a benchmark.
+
 What is included:
 
 - **Rule DSL (`kolibribt.rules`)** — safe AST validation + numba compilation;

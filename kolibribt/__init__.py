@@ -19,10 +19,11 @@ from ._fast import (
 )
 from . import indicators
 from .rules import CompiledExpression, RuleError, compile_expression
+from ._adv import simulate_advanced, simulate_advanced_nb
 from .strategy import Strategy, Result, SweepResult, WalkForwardResult, from_signals
 from . import metrics, validation, io, report, plotting
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 __all__ = [
     "prepare_signals",
     "simulate",
@@ -50,6 +51,8 @@ __all__ = [
     "SweepResult",
     "WalkForwardResult",
     "from_signals",
+    "simulate_advanced",
+    "simulate_advanced_nb",
     "metrics",
     "validation",
     "io",

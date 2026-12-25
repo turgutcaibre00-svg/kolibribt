@@ -29,6 +29,9 @@ __all__ = [
     "profit_factor",
     "trade_stats",
     "monthly_returns",
+    "drawdowns_table",
+    "distribution_stats",
+    "alpha_beta",
     "stats",
     "TRADING_DAYS_PER_MONTH",
     "TRADING_DAYS_PER_YEAR",
@@ -249,6 +252,100 @@ def monthly_returns(day_eq: Any, day_labels: Sequence[str] | None = None):
         return out
 
 
+
+
+def drawdowns_table(day_eq: Any, day_labels: Sequence[str] | None = None) -> list[dict[str, Any]]:
+    """List of drawdown episodes: peak, trough, recovery, depth % and length."""
+    eq = np.asarray(day_eq, dtype=np.float64).reshape(-1)
+    n = len(eq)
+    if n == 0:
+        return []
+    peak = np.maximum.accumulate(eq)
+    out: list[dict[str, Any]] = []
+    i = 1
+    while i < n:
+        if eq[i] >= peak[i - 1]:
+            i += 1
+            continue
+        peak_i = i - 1
+        # trough until recovery above peak
+        j = i
+        trough_i = i
+        while j < n and eq[j] < eq[peak_i]:
+            if eq[j] < eq[trough_i]:
+                trough_i = j
+            j += 1
+        recovery_i = j if j < n else None
+        depth = (1.0 - float(eq[trough_i] / eq[peak_i])) * 100.0 if eq[peak_i] > 0 else 0.0
+        row: dict[str, Any] = {
+            "peak_idx": int(peak_i),
+            "trough_idx": int(trough_i),
+            "recovery_idx": int(recovery_i) if recovery_i is not None else None,
+            "depth_pct": round(depth, 4),
+            "length_days": int((recovery_i if recovery_i is not None else n - 1) - peak_i),
+            "recovered": recovery_i is not None,
+        }
+        if day_labels is not None and len(day_labels) == n:
+            row["peak"] = str(day_labels[peak_i])
+            row["trough"] = str(day_labels[trough_i])
+            row["recovery"] = str(day_labels[recovery_i]) if recovery_i is not None else None
+        out.append(row)
+        i = (j + 1) if j < n else n
+    out.sort(key=lambda r: r["depth_pct"], reverse=True)
+    return out
+
+
+def distribution_stats(returns: Any) -> dict[str, Any]:
+    """Skewness, kurtosis (non-excess), VaR/CVaR 95% and best/worst day (%) of returns."""
+    x = np.asarray(returns, dtype=np.float64).reshape(-1)
+    x = x[np.isfinite(x)]
+    if len(x) == 0:
+        return {"skew": None, "kurtosis": None, "var95_pct": None, "cvar95_pct": None, "best_day_pct": None, "worst_day_pct": None}
+    mean = float(np.mean(x))
+    sd = float(np.std(x, ddof=1)) if len(x) > 1 else 0.0
+    if len(x) > 1 and sd > 0:
+        d = x - mean
+        skew = float(np.mean(d**3) / sd**3)
+        kurt = float(np.mean(d**4) / sd**4)
+    else:
+        skew = None
+        kurt = None
+    q5 = float(np.percentile(x, 5))
+    tail = x[x <= q5]
+    cvar = float(np.mean(tail)) if len(tail) else q5
+    return {
+        "skew": skew,
+        "kurtosis": kurt,
+        "var95_pct": q5 * 100.0,
+        "cvar95_pct": cvar * 100.0,
+        "best_day_pct": float(np.max(x)) * 100.0,
+        "worst_day_pct": float(np.min(x)) * 100.0,
+    }
+
+
+def alpha_beta(returns: Any, benchmark_returns: Any, periods_per_year: float = TRADING_DAYS_PER_YEAR) -> dict[str, Any]:
+    """CAPM alpha (annualised %, rf=0), beta, correlation and information ratio."""
+    r = np.asarray(returns, dtype=np.float64).reshape(-1)
+    b = np.asarray(benchmark_returns, dtype=np.float64).reshape(-1)
+    n = min(len(r), len(b))
+    r, b = r[:n], b[:n]
+    mask = np.isfinite(r) & np.isfinite(b)
+    r, b = r[mask], b[mask]
+    if len(r) < 3:
+        return {"alpha_pct": None, "beta": None, "correlation": None, "information_ratio": None}
+    var_b = float(np.var(b, ddof=1))
+    if var_b <= 0:
+        return {"alpha_pct": None, "beta": None, "correlation": None, "information_ratio": None}
+    beta = float(np.cov(r, b, ddof=1)[0, 1] / var_b)
+    alpha_daily = float(np.mean(r) - beta * np.mean(b))
+    alpha_ann = ((1.0 + alpha_daily) ** periods_per_year - 1.0) * 100.0 if alpha_daily > -1 else None
+    corr = float(np.corrcoef(r, b)[0, 1]) if np.std(r) > 0 and np.std(b) > 0 else None
+    active = r - b
+    sd_a = float(np.std(active, ddof=1))
+    ir = float(np.mean(active) / sd_a * math.sqrt(periods_per_year)) if sd_a > 0 else None
+    return {"alpha_pct": alpha_ann, "beta": beta, "correlation": corr, "information_ratio": ir}
+
+
 def stats(
     day_eq: Any,
     pnls: Any = (),
@@ -297,4 +394,6 @@ def stats(
         "top_trade_pnl_frac": _round(ts["top_trade_pnl_frac"], 4),
         "n_days": n_days,
     }
+    ds = distribution_stats(d_ret)
+    out.update({k: _round(v, 6) if v is not None else None for k, v in ds.items()})
     return out

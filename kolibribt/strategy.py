@@ -15,6 +15,9 @@ from . import io as _io
 from . import metrics as _metrics
 from . import validation as _val
 from .rules import CompiledExpression, RuleError, compile_expression
+from ._adv import simulate_advanced
+
+REASON_LABELS = {1: "stop", 2: "take_profit", 3: "signal", 4: "time", 5: "end_of_data"}
 
 __all__ = ["Strategy", "Result", "SweepResult", "WalkForwardResult", "from_signals"]
 
@@ -44,6 +47,8 @@ class Result:
         day_labels: Sequence[str] | None = None,
         n_bars: int = 0,
         extra: dict[str, Any] | None = None,
+        trade_arrays: dict[str, np.ndarray] | None = None,
+        symbol: str | None = None,
     ) -> None:
         self.name = name
         self.params = dict(params)
@@ -56,6 +61,8 @@ class Result:
         self.day_labels = list(day_labels) if day_labels is not None else None
         self.n_bars = int(n_bars)
         self.extra = dict(extra or {})
+        self.trade_arrays = trade_arrays
+        self.symbol = symbol
         self._stats: dict[str, Any] | None = None
 
     def stats(self) -> dict[str, Any]:
@@ -83,9 +90,66 @@ class Result:
                 pass
         return self.day_eq.copy()
 
+    def returns(self, *, pandas: bool = True):
+        """Daily simple returns of the equity curve."""
+        r = _metrics.daily_returns(self.day_eq, base=1.0)
+        if pandas:
+            try:
+                import pandas as pd
+
+                idx = self.day_labels if self.day_labels and len(self.day_labels) == len(r) else None
+                return pd.Series(r, index=idx, name="return")
+            except ImportError:  # pragma: no cover
+                pass
+        return r
+
+    def drawdown(self, *, pandas: bool = True):
+        """Drawdown percentage series of the day-end equity curve."""
+        eq = self.day_eq
+        peak = np.maximum.accumulate(eq) if len(eq) else eq
+        dd = (eq / peak - 1.0) * 100.0 if len(eq) else eq
+        if pandas:
+            try:
+                import pandas as pd
+
+                idx = self.day_labels if self.day_labels and len(self.day_labels) == len(dd) else None
+                return pd.Series(dd, index=idx, name="drawdown_pct")
+            except ImportError:  # pragma: no cover
+                pass
+        return dd
+
     def trades(self, *, pandas: bool = True):
-        """Closed-trade PnLs as a DataFrame (or list of dicts)."""
-        rows = [{"trade": i + 1, "pnl": float(p)} for i, p in enumerate(self.pnls)]
+        """Closed trades as a DataFrame (or list of dicts).
+
+        When the run recorded a trade log the frame contains entry/exit bar
+        indices, prices, side, exit reason and bars held; otherwise only PnLs.
+        """
+        rows: list[dict[str, Any]] = []
+        ta = self.trade_arrays
+        if ta is not None and len(self.pnls) == len(ta.get("entry_idx", ())):
+            for i in range(len(self.pnls)):
+                side = int(ta["side"][i])
+                reason = int(ta["reason"][i])
+                entry_idx = int(ta["entry_idx"][i])
+                exit_idx = int(ta["exit_idx"][i])
+                row = {
+                    "trade": i + 1,
+                    "symbol": self.symbol,
+                    "side": "long" if side > 0 else "short",
+                    "entry_idx": entry_idx,
+                    "exit_idx": exit_idx,
+                    "entry_price": float(ta["entry_price"][i]),
+                    "exit_price": float(ta["exit_price"][i]),
+                    "reason": REASON_LABELS.get(reason, str(reason)),
+                    "bars_held": exit_idx - entry_idx,
+                    "pnl": float(self.pnls[i]),
+                }
+                syms = ta.get("symbol")
+                if syms is not None:
+                    row["symbol"] = str(syms[i])
+                rows.append(row)
+        else:
+            rows = [{"trade": i + 1, "pnl": float(p)} for i, p in enumerate(self.pnls)]
         if pandas:
             try:
                 import pandas as pd
@@ -95,8 +159,81 @@ class Result:
                 pass
         return rows
 
+    def summary(self) -> str:
+        """One-line formatted summary of the main statistics."""
+        st = self.stats()
+        return (
+            f"{self.name} | trades={st.get('trades')} | sharpe={st.get('net_sharpe')} | "
+            f"return%={st.get('net_return_pct')} | PF={st.get('profit_factor')} | "
+            f"DD%={st.get('max_drawdown_pct')} | win%={(st.get('win_rate') or 0) * 100:.1f}"
+        )
+
+    def export(self, directory: str, *, include_html: bool = True) -> dict[str, str]:
+        """Export equity/trades/stats (parquet/json/csv) and tearsheet to a folder."""
+        import json
+        import os
+
+        os.makedirs(directory, exist_ok=True)
+        out: dict[str, str] = {}
+        stats_path = os.path.join(directory, "stats.json")
+        with open(stats_path, "w", encoding="utf-8") as fh:
+            json.dump({"name": self.name, "params": self.params, "stats": self.stats()}, fh, indent=2, default=str)
+        out["stats"] = stats_path
+        try:
+            eq_df = self.equity(pandas=True)
+            if hasattr(eq_df, "to_frame"):
+                eq_path = os.path.join(directory, "equity.parquet")
+                eq_df.to_frame("equity").to_parquet(eq_path)
+                out["equity"] = eq_path
+            tr_df = self.trades(pandas=True)
+            if hasattr(tr_df, "to_parquet"):
+                tr_path = os.path.join(directory, "trades.parquet")
+                tr_df.to_parquet(tr_path)
+                out["trades"] = tr_path
+        except Exception:  # pragma: no cover - optional pandas/pyarrow
+            pass
+        if include_html:
+            html_path = os.path.join(directory, "tearsheet.html")
+            with open(html_path, "w", encoding="utf-8") as fh:
+                fh.write(self.to_html())
+            out["html"] = html_path
+        return out
+
     def monthly_returns(self):
         return _metrics.monthly_returns(self.day_eq, self.day_labels)
+
+    def drawdowns_table(self):
+        """Drawdown episodes sorted by depth (list of dicts, or DataFrame)."""
+        rows = _metrics.drawdowns_table(self.day_eq, self.day_labels)
+        try:
+            import pandas as pd
+
+            return pd.DataFrame(rows)
+        except ImportError:  # pragma: no cover
+            return rows
+
+    def validation_report(
+        self,
+        *,
+        n_trials: int = 1,
+        var_sr: float = 0.0,
+        n_paths: int = 1000,
+        block_days: int | None = None,
+        seed: int = 42,
+        benchmark_returns: Any = None,
+    ) -> dict[str, Any]:
+        """Monte Carlo + Deflated Sharpe + optional benchmark alpha/beta."""
+        rets = _metrics.daily_returns(self.day_eq, base=1.0)
+        rep: dict[str, Any] = {
+            "summary": self.stats(),
+            "monte_carlo": _val.monte_carlo(
+                rets, is_returns=True, n_paths=n_paths, block_days=block_days, seed=seed
+            ),
+            "dsr": _val.deflated_sharpe_ratio(rets, n_trials=n_trials, var_sr=var_sr),
+        }
+        if benchmark_returns is not None:
+            rep["benchmark"] = _metrics.alpha_beta(rets, benchmark_returns)
+        return rep
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -203,6 +340,141 @@ class SweepResult:
         )[: int(n)]
 
 
+    def _row_key(self, r: Result) -> tuple:
+        return tuple(r.params.get(k) for k in self.param_names)
+
+    def robustness(self, metric: str = "net_sharpe") -> list[dict[str, Any]]:
+        """Plateau score: mean metric of self + immediate grid neighbours."""
+        if not self.results:
+            return []
+        idx_map: dict[tuple, int] = {self._row_key(r): i for i, r in enumerate(self.results)}
+        rows: list[dict[str, Any]] = []
+        vals = [r.stats().get(metric) for r in self.results]
+        for i, r in enumerate(self.results):
+            v = vals[i]
+            nb_vals: list[float] = []
+            for dim, name in enumerate(self.param_names):
+                key = list(self._row_key(r))
+                grid_vals = self.grid.get(name, [])
+                if key[dim] not in grid_vals:
+                    continue
+                pos = grid_vals.index(key[dim])
+                for delta in (-1, 1):
+                    nj = pos + delta
+                    if 0 <= nj < len(grid_vals):
+                        nk = list(key)
+                        nk[dim] = grid_vals[nj]
+                        j = idx_map.get(tuple(nk))
+                        if j is not None and vals[j] is not None:
+                            nb_vals.append(float(vals[j]))
+            self_v = float(v) if v is not None else None
+            nb_mean = float(np.mean(nb_vals)) if nb_vals else None
+            pool = ([self_v] if self_v is not None else []) + nb_vals
+            score = float(np.mean(pool)) if pool else None
+            rows.append(
+                {
+                    "params": dict(r.params),
+                    **{f"param_{k}": r.params.get(k) for k in self.param_names},
+                    "metric": self_v,
+                    "neighbor_mean": nb_mean,
+                    "plateau_score": score,
+                    "n_neighbors": len(nb_vals),
+                }
+            )
+        rows.sort(key=lambda x: (x["plateau_score"] is not None, x["plateau_score"] or float("-inf")), reverse=True)
+        return rows
+
+    def top_configs(self, n: int = 10, metric: str = "net_sharpe", *, by: str = "metric") -> list[dict[str, Any]]:
+        """Top parameter combos by metric or plateau score (``by='plateau'``)."""
+        if by == "plateau":
+            rows = self.robustness(metric)
+        else:
+            rows = [
+                {
+                    "params": dict(r.params),
+                    **{f"param_{k}": r.params.get(k) for k in self.param_names},
+                    "metric": r.stats().get(metric),
+                }
+                for r in self.results
+            ]
+            rows.sort(key=lambda x: (x["metric"] is not None, x["metric"] if x["metric"] is not None else float("-inf")), reverse=True)
+        return rows[: int(n)]
+
+    def validation_report(
+        self,
+        *,
+        metric: str = "net_sharpe",
+        n_splits: int = 10,
+        max_combos: int = 256,
+        purge_days: int = 0,
+        embargo_days: int = 0,
+        seed: int = 42,
+    ) -> dict[str, Any]:
+        """PBO (CSCV) across the sweep's daily return matrix + DSR of the best result."""
+        rets = []
+        for r in self.results:
+            rets.append(_metrics.daily_returns(r.day_eq, base=1.0))
+        if not rets:
+            return {"pbo": None, "note": "empty sweep"}
+        ln = min(len(x) for x in rets)
+        mat = np.stack([x[:ln] for x in rets], axis=1)
+        pbo = _val.pbo_cscv(
+            mat, n_splits=n_splits, purge_days=purge_days,
+            embargo_days=embargo_days, max_combos=max_combos, seed=seed,
+        )
+        per_trial = []
+        for j in range(mat.shape[1]):
+            col = mat[:, j]
+            col = col[np.isfinite(col)]
+            sd = float(np.std(col, ddof=1)) if len(col) > 1 else 0.0
+            per_trial.append(float(np.mean(col) / sd) if sd > 0 else 0.0)
+        var_sr = float(np.var(per_trial, ddof=1)) if len(per_trial) > 1 else 0.0
+        best = self.best(metric)
+        dsr = None
+        if best is not None:
+            dsr = _val.deflated_sharpe_ratio(
+                _metrics.daily_returns(best.day_eq, base=1.0),
+                n_trials=max(1, len(self.results)), var_sr=var_sr,
+            )
+        return {
+            "pbo": pbo,
+            "dsr": dsr,
+            "var_sr": var_sr,
+            "n_trials": len(self.results),
+            "best_params": dict(best.params) if best is not None else None,
+        }
+
+    def to_parquet(self, path: str) -> None:
+        df = self.to_dataframe()
+        if hasattr(df, "to_parquet"):
+            df.to_parquet(path)
+        else:  # pragma: no cover
+            import pandas as pd
+
+            pd.DataFrame(df).to_parquet(path)
+
+    def save(self, directory: str, *, metric: str = "net_sharpe") -> dict[str, str]:
+        import json
+        import os
+
+        os.makedirs(directory, exist_ok=True)
+        out: dict[str, str] = {}
+        try:
+            pth = os.path.join(directory, "sweep.parquet")
+            self.to_parquet(pth)
+            out["sweep"] = pth
+        except Exception:  # pragma: no cover
+            pass
+        best = self.best(metric)
+        if best is not None:
+            out.update(best.export(os.path.join(directory, "best")))
+        rob_path = os.path.join(directory, "robustness.json")
+        with open(rob_path, "w", encoding="utf-8") as fh:
+            json.dump(self.robustness(metric), fh, indent=2, default=str)
+        out["robustness"] = rob_path
+        return out
+
+
 class WalkForwardResult:
     def __init__(self, windows: list[dict[str, Any]], combined_equity: np.ndarray, params: Sequence[str]):
         self.windows = windows
@@ -253,6 +525,11 @@ class Strategy:
         self.slip_spec: dict[str, Any] = {}
         self.init_cash: float = 100_000.0
         self.multiplier: float = 1.0
+        self.trail_spec: dict[str, Any] = {}
+        self.be_spec: dict[str, Any] = {}
+        self.max_bars: int = 0
+        self.sizing_mode: str = "fixed"
+        self.sizing_value: float | None = None
         self._compiled: dict[tuple, CompiledExpression] = {}
 
     @classmethod
@@ -309,6 +586,46 @@ class Strategy:
 
     def slippage(self, *, frac: float | None = None, ticks: float | None = None, tick_size: float | None = None) -> "Strategy":
         self.slip_spec = {"frac": frac, "ticks": ticks, "tick_size": tick_size}
+        return self
+
+    def trailing_stop(
+        self,
+        *,
+        ticks: float | None = None,
+        tick_size: float | None = None,
+        pct: float | None = None,
+        fraction: float | None = None,
+    ) -> "Strategy":
+        """Trailing stop distance (from the best price since entry)."""
+        self.trail_spec = {"ticks": ticks, "tick_size": tick_size, "pct": pct, "fraction": fraction}
+        return self
+
+    def breakeven(
+        self,
+        *,
+        trigger: float | None = None,
+        ticks: float | None = None,
+        tick_size: float | None = None,
+        pct: float | None = None,
+        fraction: float | None = None,
+    ) -> "Strategy":
+        """Move the stop to entry once price moves ``trigger`` (fraction) in favour."""
+        self.be_spec = {"trigger": trigger, "ticks": ticks, "tick_size": tick_size, "pct": pct, "fraction": fraction}
+        return self
+
+    def exit_after_bars(self, n: int) -> "Strategy":
+        """Time exit at the open of entry_bar + ``n`` bars."""
+        if int(n) <= 0:
+            raise ValueError("n must be >= 1")
+        self.max_bars = int(n)
+        return self
+
+    def sizing(self, mode: str = "fixed", value: float | None = None) -> "Strategy":
+        """Position sizing: fixed contracts, risk fraction (needs stop), notional, leverage."""
+        if mode not in ("fixed", "risk", "notional", "leverage"):
+            raise ValueError(f"unknown sizing mode {mode!r}")
+        self.sizing_mode = mode
+        self.sizing_value = None if value is None else float(value)
         return self
 
     def initial_cash(self, value: float) -> "Strategy":
@@ -401,29 +718,30 @@ class Strategy:
             "static_bits": {},
         }
 
-    def _fractions(self, ctx: dict[str, Any], params: dict[str, Any]) -> tuple[float, float, float, float]:
+    def _fractions(self, ctx: dict[str, Any], params: dict[str, Any]) -> tuple[float, float, float, float, float, float]:
         med = float(ctx["med_close"])
         mult = float(self.multiplier)
 
-        def _frac(spec: dict[str, Any], param_name: str) -> float:
+        def _frac(spec: dict[str, Any], param_name: str, default_key: str = "ticks") -> float:
             if not spec:
                 return 0.0
-            if spec.get("fraction") is not None:
-                return float(spec["fraction"])
-            if spec.get("pct") is not None:
-                return float(spec["pct"]) / 100.0
+            for key in ("fraction", "pct", "trigger"):
+                if spec.get(key) is not None:
+                    v = float(spec[key])
+                    return v / 100.0 if key == "pct" else v
             ticks = spec.get("ticks")
             if ticks is None and param_name in params:
                 ticks = params.get(param_name)
             if ticks is None:
                 return 0.0
-            ticks = float(ticks)
             ts = spec.get("tick_size")
             ts = float(ts) if ts is not None else 1.0
             return float(ticks) * ts * mult / med
 
         sl = _frac(self.stop_spec, "stop_ticks")
         tp = _frac(self.tp_spec, "target_ticks")
+        trail = _frac(self.trail_spec, "trail_ticks")
+        be = _frac(self.be_spec, "be_trigger", default_key="trigger")
         if self.fee_spec.get("frac") is not None:
             fee_frac = float(self.fee_spec["frac"])
         elif self.fee_spec.get("per_side") is not None:
@@ -438,7 +756,7 @@ class Strategy:
             slip_frac = float(self.slip_spec["ticks"]) * ts * mult / med
         else:
             slip_frac = 0.0
-        return float(sl), float(tp), float(fee_frac), float(slip_frac)
+        return float(sl), float(tp), float(fee_frac), float(slip_frac), float(trail), float(be)
 
     def _bits_for_rule(
         self,
@@ -467,6 +785,14 @@ class Strategy:
             return b
         return _to_bits(ce.eval(ctx["columns"], params, n))
 
+    def _use_advanced(self, trail: float, be: float) -> bool:
+        return (
+            trail > 0.0
+            or be > 0.0
+            or self.max_bars > 0
+            or self.sizing_mode != "fixed"
+        )
+
     def _run_one(
         self,
         ctx: dict[str, Any],
@@ -474,6 +800,8 @@ class Strategy:
         param_names: Sequence[str],
         *,
         name: str | None = None,
+        record_trades: bool = True,
+        symbol: str | None = None,
     ) -> Result:
         n = int(ctx["n"])
         bits = {k: self._bits_for_rule(k, ctx, params, param_names) for k in ("long_entry", "short_entry", "long_exit", "short_exit")}
@@ -481,33 +809,76 @@ class Strategy:
         se = bits["short_entry"]
         e_long = le & ~se
         e_short = se & ~le
-        sl, tp, fee_frac, slip_frac = self._fractions(ctx, params)
+        sl, tp, fee_frac, slip_frac, trail, be = self._fractions(ctx, params)
         fr = ctx["frame"]
-        hi, lo, bs = ctx["blocks"]
-        day_eq, pnls, nt, mdd, mdur = kbt.simulate_fast_bits_nb(
-            fr["open"],
-            fr["high"],
-            fr["low"],
-            fr["close"],
-            e_long,
-            e_short,
-            bits["long_exit"],
-            bits["short_exit"],
-            ctx["day_end"],
-            hi,
-            lo,
-            bs,
-            float(self.contracts),
-            float(sl),
-            float(tp),
-            float(fee_frac),
-            float(slip_frac),
-            float(self.init_cash),
-        )
+        adv = self._use_advanced(trail, be)
+        if adv or record_trades:
+            size_value = self.sizing_value if self.sizing_value is not None else float(self.contracts)
+            out = simulate_advanced(
+                open_=fr["open"],
+                high=fr["high"],
+                low=fr["low"],
+                close=fr["close"],
+                long_bits=e_long,
+                short_bits=e_short,
+                exit_long_bits=bits["long_exit"],
+                exit_short_bits=bits["short_exit"],
+                day_end=ctx["day_end"],
+                contracts=float(self.contracts),
+                sl_stop=sl,
+                tp_stop=tp,
+                fees_frac=fee_frac,
+                slip_frac=slip_frac,
+                init_cash=float(self.init_cash),
+                trail_frac=trail,
+                be_trigger_frac=be,
+                max_bars=int(self.max_bars),
+                sizing_mode=self.sizing_mode,
+                size_value=float(size_value),
+                record_trades=bool(record_trades),
+            )
+            day_eq_usd = out["day_eq"]
+            pnls = out["pnls"]
+            nt = out["n_trades"]
+            mdd = out["max_drawdown_pct"]
+            mdur = out["max_drawdown_duration_bars"]
+            trade_arrays = None
+            if record_trades:
+                trade_arrays = {
+                    "entry_idx": out["entry_idx"],
+                    "exit_idx": out["exit_idx"],
+                    "entry_price": out["entry_price"],
+                    "exit_price": out["exit_price"],
+                    "side": out["side"],
+                    "reason": out["reason"],
+                }
+        else:
+            hi, lo, bs = ctx["blocks"]
+            day_eq_usd, pnls, nt, mdd, mdur = kbt.simulate_fast_bits_nb(
+                fr["open"],
+                fr["high"],
+                fr["low"],
+                fr["close"],
+                e_long,
+                e_short,
+                bits["long_exit"],
+                bits["short_exit"],
+                ctx["day_end"],
+                hi,
+                lo,
+                bs,
+                float(self.contracts),
+                float(sl),
+                float(tp),
+                float(fee_frac),
+                float(slip_frac),
+                float(self.init_cash),
+            )
+            trade_arrays = None
         return Result(
             name=name or self.name,
             params=params,
-            day_eq=day_eq / float(self.init_cash),
+            day_eq=day_eq_usd / float(self.init_cash),
             pnls=pnls,
             n_trades=nt,
             max_drawdown_pct=float(mdd),
@@ -515,7 +886,78 @@ class Strategy:
             init_cash=float(self.init_cash),
             day_labels=ctx.get("day_labels"),
             n_bars=n,
-            extra={"sl_stop": sl, "tp_stop": tp, "fee_frac": fee_frac, "slip_frac": slip_frac},
+            extra={"sl_stop": sl, "tp_stop": tp, "fee_frac": fee_frac, "slip_frac": slip_frac, "trail_frac": trail, "be_trigger_frac": be},
+            trade_arrays=trade_arrays,
+            symbol=symbol,
+        )
+
+    # ---- multi-symbol helpers ----
+    @staticmethod
+    def _is_multi(data: Any) -> bool:
+        if not isinstance(data, dict):
+            return False
+        if any(k in data for k in ("open", "high", "low", "close")):
+            return False
+        return len(data) > 0 and all(isinstance(v, (dict,)) or hasattr(v, "columns") for v in data.values())
+
+    def _run_multi(
+        self,
+        data: dict[str, Any],
+        params: dict[str, Any],
+        param_names: Sequence[str],
+        *,
+        day_end: np.ndarray | None = None,
+        day_ids: np.ndarray | None = None,
+        day_labels: Sequence[str] | None = None,
+        record_trades: bool = True,
+        tz: str = "America/Chicago",
+        roll_hour: int = 17,
+        weights: dict[str, float] | None = None,
+    ) -> Result:
+        symbols = list(data.keys())
+        parts: list[tuple[str, Result]] = []
+        for sym in symbols:
+            ctx = self._context(data[sym], day_end=day_end, day_ids=day_ids, day_labels=day_labels, tz=tz, roll_hour=roll_hour)
+            parts.append((sym, self._run_one(ctx, params, param_names, record_trades=record_trades, symbol=sym)))
+        n_days = len(parts[0][1].day_eq)
+        for _, r in parts:
+            if len(r.day_eq) != n_days:
+                raise ValueError("multi-symbol runs must share the same number of trading days")
+        if weights is None:
+            w = {sym: 1.0 / len(symbols) for sym in symbols}
+        else:
+            tot = float(sum(float(weights.get(sym, 0.0)) for sym in symbols))
+            if tot <= 0:
+                raise ValueError("weights must sum to a positive value")
+            w = {sym: float(weights.get(sym, 0.0)) / tot for sym in symbols}
+        rets = []
+        for sym, r in parts:
+            rets.append(_metrics.daily_returns(r.day_eq, base=1.0) * w[sym])
+        port_d = np.sum(np.stack(rets, axis=0), axis=0)
+        port_eq = np.cumprod(1.0 + port_d)
+        port_eq = port_eq / port_eq[0] if port_eq[0] != 0 else port_eq
+        pnls = np.concatenate([r.pnls for _, r in parts]) if parts else np.empty(0)
+        ta: dict[str, np.ndarray] | None = None
+        if record_trades and all(r.trade_arrays is not None for _, r in parts):
+            fields = ("entry_idx", "exit_idx", "entry_price", "exit_price", "side", "reason")
+            ta = {f: np.concatenate([r.trade_arrays[f] for _, r in parts]) for f in fields}
+            ta["symbol"] = np.array([sym for sym, r in parts for _ in range(len(r.pnls))], dtype=object)
+        mdd = _metrics.max_drawdown(port_eq)
+        mdur = _metrics.drawdown_duration(port_eq)
+        return Result(
+            name=self.name,
+            params=params,
+            day_eq=port_eq,
+            pnls=pnls,
+            n_trades=int(sum(r.n_trades for _, r in parts)),
+            max_drawdown_pct=float(mdd),
+            max_drawdown_duration_bars=int(mdur),
+            init_cash=float(self.init_cash),
+            day_labels=parts[0][1].day_labels,
+            n_bars=parts[0][1].n_bars,
+            extra={"symbols": symbols, "weights": w},
+            trade_arrays=ta,
+            symbol=None,
         )
 
     # ---- public run/sweep ----
@@ -529,14 +971,27 @@ class Strategy:
         day_labels: Sequence[str] | None = None,
         tz: str = "America/Chicago",
         roll_hour: int = 17,
+        record_trades: bool = True,
+        weights: dict[str, float] | None = None,
     ) -> Result:
-        """Run the strategy once on ``data`` (DataFrame or dict of arrays)."""
-        extra_params = list(params.keys()) if params else []
-        param_names = self._param_names(extra_params)
+        """Run the strategy once on ``data`` (frame/dict or ``{symbol: frame}``)."""
+        p = dict(params or {})
+        param_names = self._param_names(list(p.keys()))
+        if self._is_multi(data):
+            for key in self._rules:
+                first = next(iter(data.values()))
+                cols = tuple(k for k in _io.to_frame(first).keys() if k != "ts_event")
+                self._compile_rule(key, cols, param_names)
+            return self._run_multi(
+                data, p, param_names, day_end=day_end, day_ids=day_ids,
+                day_labels=day_labels, record_trades=record_trades, tz=tz,
+                roll_hour=roll_hour, weights=weights,
+            )
+        cols_all = tuple(k for k in _io.to_frame(data).keys() if k != "ts_event")
         for key in self._rules:
-            self._compile_rule(key, tuple(k for k in _io.to_frame(data).keys() if k != "ts_event"), param_names)
+            self._compile_rule(key, cols_all, param_names)
         ctx = self._context(data, day_end=day_end, day_ids=day_ids, day_labels=day_labels, tz=tz, roll_hour=roll_hour)
-        return self._run_one(ctx, dict(params or {}), param_names)
+        return self._run_one(ctx, p, param_names, record_trades=record_trades)
 
     def sweep(
         self,
@@ -550,15 +1005,24 @@ class Strategy:
         day_slice: tuple[int, int] | None = None,
         tz: str = "America/Chicago",
         roll_hour: int = 17,
+        weights: dict[str, float] | None = None,
     ) -> SweepResult:
         """Run every combination of ``params_grid`` (default: declared params)."""
         grid = {k: list(v) for k, v in (params_grid or self.params_spec).items()}
         names = list(grid.keys())
-        ctx = self._context(data, day_end=day_end, day_ids=day_ids, day_labels=day_labels, tz=tz, roll_hour=roll_hour)
-        ctx = self._slice_context(ctx, day_slice) if day_slice is not None else ctx
         param_names = self._param_names(names)
-        for key in self._rules:
-            self._compile_rule(key, tuple(ctx["columns"].keys()), param_names)
+        multi = self._is_multi(data)
+        if multi:
+            first = next(iter(data.values()))
+            cols = tuple(k for k in _io.to_frame(first).keys() if k != "ts_event")
+            for key in self._rules:
+                self._compile_rule(key, cols, param_names)
+            ctx = None
+        else:
+            ctx = self._context(data, day_end=day_end, day_ids=day_ids, day_labels=day_labels, tz=tz, roll_hour=roll_hour)
+            ctx = self._slice_context(ctx, day_slice) if day_slice is not None else ctx
+            for key in self._rules:
+                self._compile_rule(key, tuple(ctx["columns"].keys()), param_names)
         if names:
             combos = [dict(zip(names, vals)) for vals in itertools.product(*(grid[k] for k in names))]
         else:
@@ -568,7 +1032,83 @@ class Strategy:
         workers = max(1, min(int(workers), len(combos))) if combos else 1
 
         def _job(p: dict[str, Any]) -> Result:
-            return self._run_one(ctx, p, param_names)
+            if multi:
+                return self._run_multi(
+                    data, p, param_names, day_end=day_end, day_ids=day_ids,
+                    day_labels=day_labels, record_trades=False, tz=tz,
+                    roll_hour=roll_hour, weights=weights,
+                )
+            return self._run_one(ctx, p, param_names, record_trades=False)
+
+        if workers == 1 or len(combos) <= 1:
+            results = [_job(p) for p in combos]
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                results = list(ex.map(_job, combos))
+        return SweepResult(results, names, grid)
+
+    def random_sweep(
+        self,
+        data: Any,
+        param_space: dict[str, Any],
+        n_samples: int = 100,
+        *,
+        seed: int = 42,
+        day_end: np.ndarray | None = None,
+        day_ids: np.ndarray | None = None,
+        day_labels: Sequence[str] | None = None,
+        workers: int | None = None,
+        tz: str = "America/Chicago",
+        roll_hour: int = 17,
+    ) -> SweepResult:
+        """Randomly sample ``n_samples`` parameter combos from ``param_space``.
+
+        Each entry is either a list/tuple of discrete values, or ``(low, high)``
+        (numeric tuple with low < high) for a uniform continuous range.
+        """
+        rng = np.random.default_rng(int(seed))
+        names = list(param_space.keys())
+        sampled: dict[str, list[Any]] = {k: [] for k in names}
+        combos: list[dict[str, Any]] = []
+        for _ in range(int(n_samples)):
+            p: dict[str, Any] = {}
+            for k in names:
+                spec = param_space[k]
+                if isinstance(spec, tuple) and len(spec) == 2 and all(isinstance(x, (int, float)) for x in spec) and spec[0] != spec[1]:
+                    lo, hi = float(spec[0]), float(spec[1])
+                    if lo > hi:
+                        lo, hi = hi, lo
+                    p[k] = float(rng.uniform(lo, hi))
+                else:
+                    vals = list(spec) if isinstance(spec, (list, tuple, np.ndarray)) else [spec]
+                    p[k] = vals[int(rng.integers(0, len(vals)))]
+                sampled[k].append(p[k])
+            combos.append(p)
+        grid = {k: sorted(set(v)) if all(isinstance(x, (int, float)) for x in v) else list(dict.fromkeys(v)) for k, v in sampled.items()}
+        param_names = self._param_names(names)
+        multi = self._is_multi(data)
+        if multi:
+            first = next(iter(data.values()))
+            cols = tuple(k for k in _io.to_frame(first).keys() if k != "ts_event")
+            for key in self._rules:
+                self._compile_rule(key, cols, param_names)
+            ctx = None
+        else:
+            ctx = self._context(data, day_end=day_end, day_ids=day_ids, day_labels=day_labels, tz=tz, roll_hour=roll_hour)
+            for key in self._rules:
+                self._compile_rule(key, tuple(ctx["columns"].keys()), param_names)
+        if workers is None:
+            workers = min(4, os.cpu_count() or 1)
+        workers = max(1, min(int(workers), len(combos))) if combos else 1
+
+        def _job(p: dict[str, Any]) -> Result:
+            if multi:
+                return self._run_multi(
+                    data, p, param_names, day_end=day_end, day_ids=day_ids,
+                    day_labels=day_labels, record_trades=False, tz=tz,
+                    roll_hour=roll_hour,
+                )
+            return self._run_one(ctx, p, param_names, record_trades=False)
 
         if workers == 1 or len(combos) <= 1:
             results = [_job(p) for p in combos]
@@ -640,7 +1180,7 @@ class Strategy:
             w = max(1, min(w, len(combos))) if combos else 1
 
             def _job_train(p: dict[str, Any]) -> Result:
-                return self._run_one(train_ctx, p, param_names)
+                return self._run_one(train_ctx, p, param_names, record_trades=False)
 
             if w == 1 or len(combos) <= 1:
                 train_res = [_job_train(p) for p in combos]
@@ -654,7 +1194,7 @@ class Strategy:
                 ),
             )
             selected = dict(best_train.params)
-            test_res = self._run_one(test_ctx, selected, param_names)
+            test_res = self._run_one(test_ctx, selected, param_names, record_trades=False)
             tst = test_res.stats()
             windows.append(
                 {

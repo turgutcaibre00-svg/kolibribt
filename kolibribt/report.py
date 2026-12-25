@@ -67,6 +67,24 @@ def tearsheet_html(result: Any, title: str | None = None) -> str:
                 for r in records
             )
             monthly_html = f"<h2>Aylık getiriler</h2><table><tr><th>Ay</th><th>Getiri %</th></tr>{mrows}</table>"
+    trades_html = ""
+    try:
+        tdf = result.trades(pandas=True)
+        if hasattr(tdf, "head"):
+            head = tdf.head(50).to_dict("records")
+            colnames = list(tdf.columns)
+        else:
+            head = list(tdf)[:50]
+            colnames = list(head[0].keys()) if head else []
+        if head and colnames:
+            th = "".join(f"<th>{html.escape(str(c))}</th>" for c in colnames)
+            trs = "".join(
+                "<tr>" + "".join(f"<td>{html.escape(str(r.get(c)))}</td>" for c in colnames) + "</tr>"
+                for r in head
+            )
+            trades_html = f"<div class='card'><h2>İşlemler (ilk {len(head)})</h2><table><tr>{th}</tr>{trs}</table></div>"
+    except Exception:  # pragma: no cover
+        trades_html = ""
     return f"""<!DOCTYPE html>
 <html lang="tr">
 <head>
@@ -88,6 +106,7 @@ def tearsheet_html(result: Any, title: str | None = None) -> str:
 <div class="card"><h2>Drawdown %</h2>{_svg_drawdown(eq)}</div>
 <div class="card"><h2>İstatistikler</h2><table>{rows}</table></div>
 <div class="card">{monthly_html}</div>
+{trades_html}
 </body>
 </html>
 """
