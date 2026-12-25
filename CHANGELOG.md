@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.7
+- Feather/Arrow-IPC Rust reader enabled with arrow-ipc lz4 feature; `io._read_table`
+  dispatches parquet/feather/arrow/ipc to Rust with pandas fallback; parity test
+  added. Remaining non-visual Python: Strategy/sweep/walk-forward orchestration.
+
 ## 0.11.6
 - Pure-Rust Parquet reader (`rust/src/io_parquet.rs`, apache/arrow-rs 60.2):
   numeric/boolean/timestamp columns -> JSON arrays; `io.load_parquet` dispatches

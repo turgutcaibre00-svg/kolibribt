@@ -98,8 +98,9 @@ def _read_table(path: str | Path, *, format: str | None = None, columns: Iterabl
             else:
                 out[str(k)] = np.asarray([np.nan if x is None else x for x in v], dtype=np.float64)
         return out
-    if fmt in ("parquet", "pq") and _rust.backend() == "rust" and _rust.io_parquet_available():
-        raw = json.loads(_rust.io_table_to_json(str(p), "parquet"))
+    if fmt in ("parquet", "pq", "arrow", "feather", "ipc") and _rust.backend() == "rust" and _rust.io_parquet_available():
+        fmt2 = "parquet" if fmt in ("parquet", "pq") else "feather"
+        raw = json.loads(_rust.io_table_to_json(str(p), fmt2))
         if columns is not None:
             want = set(dict.fromkeys(list(columns)))
             raw = {k: v for k, v in raw.items() if k in want}

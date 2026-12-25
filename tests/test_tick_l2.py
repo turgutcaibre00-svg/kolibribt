@@ -232,3 +232,30 @@ def test_io_csv_rust_matches(tmp_path):
     for k in fr:
         np.testing.assert_allclose(fr[k], fn[k], rtol=1e-12, atol=1e-12, equal_nan=True)
         assert fr[k].dtype == fn[k].dtype
+
+
+def test_io_parquet_feather_rust_matches(tmp_path):
+    import kolibribt.io as kio
+    from kolibribt import _rust
+    pd = pytest.importorskip("pandas")
+    if not (_rust.available() and _rust.io_parquet_available()):
+        pytest.skip("Rust Parquet IO unavailable")
+    df = pd.DataFrame({
+        "ts_event": np.array([1_700_000_000_000_000_000], dtype=np.int64),
+        "open": [100.0], "high": [101.0], "low": [99.0], "close": [100.5], "feat": [0.1],
+    })
+    for suffix in ("parquet", "feather"):
+        p = tmp_path / f"x.{suffix}"
+        df.to_parquet(p, index=False) if suffix == "parquet" else df.to_feather(p)
+        old = _rust._BACKEND
+        try:
+            _rust.set_backend("rust")
+            fr = kio.load_parquet(p) if suffix == "parquet" else kio._read_table(p, format="feather")
+            _rust.set_backend("numba")
+            fn = kio.load_parquet(p) if suffix == "parquet" else kio._read_table(p, format="feather")
+        finally:
+            _rust.set_backend(old)
+        assert set(fr) == set(fn)
+        for k in fr:
+            np.testing.assert_allclose(fr[k], fn[k], rtol=1e-12, atol=1e-12, equal_nan=True)
+            assert fr[k].dtype == fn[k].dtype
