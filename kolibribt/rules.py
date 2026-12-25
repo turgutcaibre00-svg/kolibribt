@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import re
 from typing import Any, Iterable
 
 import numpy as np
@@ -238,12 +239,14 @@ class CompiledExpression:
         params: list[str],
         func,
         code: str,
+        bits_func=None,
     ) -> None:
         self.expr = expr
         self.columns = tuple(columns)
         self.params = tuple(params)
         self.func = func
         self.code = code
+        self.bits_func = bits_func
 
     def eval(self, columns: dict[str, Any], params: dict[str, Any] | None = None, n: int | None = None) -> np.ndarray:
         params = params or {}
@@ -277,9 +280,48 @@ class CompiledExpression:
             raise RuleError(f"rule {self.expr!r} returned length {arr.shape[0]}, expected {n}")
         return arr
 
-    def eval_bits(self, columns: dict[str, Any], params: dict[str, Any] | None = None) -> np.ndarray:
-        """Evaluate to a signal array (boolean numpy array)."""
-        return self.eval(columns, params)
+    def eval_bits(self, columns: dict[str, Any], params: dict[str, Any] | None = None, n: int | None = None) -> np.ndarray:
+        """Evaluate directly to a bitset (uint64 words) when possible.
+
+        Pure element-wise boolean rules (no function calls, root is a
+        comparison/boolean expression) use a fused numba loop that sets bits in
+        one pass without materialising a dense boolean array. Semantics are
+        identical to ``to_bits(eval(...))`` (float64 comparisons, bit i = bar i,
+        little bit order). Otherwise falls back to ``to_bits(eval(...))``.
+        """
+        if self.bits_func is None:
+            from ._fast import to_bits
+
+            arr = self.eval(columns, params, n)
+            return to_bits(arr)
+        params = params or {}
+        col_args = []
+        first_n = None
+        for name in self.columns:
+            if name not in columns:
+                raise RuleError(f"missing column {name!r} for rule {self.expr!r}")
+            a = np.ascontiguousarray(np.asarray(columns[name], dtype=np.float64).reshape(-1))
+            if first_n is None:
+                first_n = a.shape[0]
+            col_args.append(a)
+        if first_n is None:
+            raise RuleError("fused bitset evaluation needs at least one column")
+        if n is not None and first_n != n:
+            raise RuleError(f"rule {self.expr!r} column length {first_n}, expected {n}")
+        pargs = []
+        for name in self.params:
+            if name not in params:
+                raise RuleError(f"missing parameter {name!r} for rule {self.expr!r}")
+            v = params[name]
+            if isinstance(v, (bool, np.bool_)):
+                pargs.append(float(v))
+            elif isinstance(v, (int, np.integer)):
+                pargs.append(int(v))
+            else:
+                pargs.append(float(v))
+        out = np.zeros((first_n + 63) // 64, dtype=np.uint64)
+        self.bits_func(*col_args, *pargs, out)
+        return out
 
 
 _CACHE: dict[str, CompiledExpression] = {}
@@ -334,6 +376,28 @@ def compile_expression(
         "_cross_above_nb": _ind._cross_above_nb,
         "_cross_below_nb": _ind._cross_below_nb,
     }
+    is_bool_root = (
+        isinstance(tree.body, (ast.Compare, ast.BoolOp))
+        or (isinstance(tree.body, ast.BinOp) and isinstance(tree.body.op, (ast.BitAnd, ast.BitOr, ast.BitXor)))
+        or (isinstance(tree.body, ast.UnaryOp) and isinstance(tree.body.op, (ast.Not, ast.Invert)))
+    )
+    has_call = any(isinstance(node, ast.Call) for node in ast.walk(tree))
+    bits_fn = None
+    if is_bool_root and not has_call and gen.used_columns:
+        scalar_body = re.sub(r"\bc_([0-9]+)\b", r"c_\1[i]", body_src)
+        bits_src = (
+            f"def _rule_bits({', '.join(arg_list)}, out_bits):\n"
+            f"    n = c_0.shape[0]\n"
+            f"    for i in range(n):\n"
+            f"        if {scalar_body}:\n"
+            f"            out_bits[i >> 6] = out_bits[i >> 6] | (np.uint64(1) << np.uint64(i & 63))\n"
+        )
+        try:
+            ns_b = dict(ns)
+            exec(compile(bits_src, "<kolibribt.rule.bits>", "exec"), ns_b)  # noqa: S102
+            bits_fn = njit(cache=False)(ns_b["_rule_bits"])
+        except Exception:  # noqa: BLE001 - fall back to array evaluation + packbits
+            bits_fn = None
     try:
         exec(compile(code, "<kolibribt.rule>", "exec"), ns)  # noqa: S102 - generated from validated AST
         raw = ns["_rule"]
@@ -348,6 +412,7 @@ def compile_expression(
         params=list(gen.used_params),
         func=fn,
         code=body_src,
+        bits_func=bits_fn,
     )
     _CACHE[key] = ce
     return ce

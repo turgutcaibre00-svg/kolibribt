@@ -87,3 +87,27 @@ def test_indicators_basic_values():
     ll = np.array([1.0, 2.0, 3.0])
     cc = np.array([1.5, 2.5, 3.5])
     np.testing.assert_allclose(kbt.indicators.true_range(hh, ll, cc), [1.0, 1.5, 1.5])
+
+
+def test_fused_eval_bits_matches_eval_and_to_bits():
+    from kolibribt._fast import to_bits
+
+    c = _cols(50_000, 3)
+    cases = [
+        ("dev > thr", ["thr"], {"thr": 0.25}),
+        ("dev > thr", ["thr"], {"thr": -0.1}),
+        ("(dev > 0.2) & (d < 0.4)", [], {}),
+        ("(dev > 0.2) | (d < 0.0)", [], {}),
+        ("not (dev > 0.0)", [], {}),
+        ("dev * 2.0 > 0.5", [], {}),
+    ]
+    for expr, params, pv in cases:
+        ce = compile_expression(expr, c.keys(), params)
+        if not params and ce.bits_func is None:
+            continue
+        got = ce.eval_bits(c, pv, len(c["dev"]))
+        exp = to_bits(ce.eval(c, pv, len(c["dev"])))
+        np.testing.assert_array_equal(got, exp)
+    with_fn = compile_expression("rolling_mean(dev, 10) > 0.0", c.keys(), [])
+    assert with_fn.bits_func is None  # falls back to eval + packbits
+    np.testing.assert_array_equal(with_fn.eval_bits(c), to_bits(with_fn.eval(c)))

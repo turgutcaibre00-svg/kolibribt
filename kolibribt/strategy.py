@@ -832,10 +832,10 @@ class Strategy:
             cache = ctx["static_bits"]
             b = cache.get((key, ce.expr))
             if b is None:
-                b = _to_bits(ce.eval(ctx["columns"], params, n))
+                b = ce.eval_bits(ctx["columns"], params, n)
                 cache[(key, ce.expr)] = b
             return b
-        return _to_bits(ce.eval(ctx["columns"], params, n))
+        return ce.eval_bits(ctx["columns"], params, n)
 
     def _use_advanced(self, trail: float, be: float) -> bool:
         return (

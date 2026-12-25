@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0
+- Fused rule -> bitset compilation (`CompiledExpression.eval_bits`): pure
+  element-wise boolean rules (comparisons / `& | ~ and or not` / if-expressions
+  without function calls) are JIT-compiled into a single numba loop that sets
+  bitset words directly (no dense boolean array, no separate packbits pass).
+  `Strategy._bits_for_rule` uses it for param-dependent rules. Bit-exact with
+  `to_bits(eval(...))` (tests/test_rules.py).
+- Bench (4M bars): `dev > thr` rule -> bitset 3.17 ms -> 2.69 ms; advanced
+  Strategy.run (rust backend) ~46 ms vs ~56 ms numba; sweep still dominated by
+  the advanced kernel + rule evaluation.
+
 ## 0.7.0
 - Full Rust coverage of the advanced kernel: `kbt_simulate_advanced` in
   `rust/src/lib.rs` (trade log, trailing stop, breakeven, time exit, sizing
