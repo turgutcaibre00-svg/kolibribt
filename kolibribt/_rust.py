@@ -180,6 +180,34 @@ def _configure(lib: ctypes.CDLL) -> None:
             sz, vp, vp, vp,
         ]
         lib.kbt_option_simulate.restype = None
+    if hasattr(lib, "kbt_ind_shift"):
+        lib.kbt_ind_shift.argtypes = [vp, sz, i64, vp]
+        lib.kbt_ind_diff.argtypes = [vp, sz, i64, vp]
+        lib.kbt_ind_change.argtypes = [vp, sz, i64, vp]
+        lib.kbt_ind_rolling_mean.argtypes = [vp, sz, i64, vp]
+        lib.kbt_ind_rolling_std.argtypes = [vp, sz, i64, i64, vp]
+        lib.kbt_ind_rolling_min.argtypes = [vp, sz, i64, vp]
+        lib.kbt_ind_rolling_max.argtypes = [vp, sz, i64, vp]
+        lib.kbt_ind_zscore.argtypes = [vp, sz, i64, vp]
+        lib.kbt_ind_ema.argtypes = [vp, sz, i64, vp]
+        lib.kbt_ind_wma.argtypes = [vp, sz, i64, vp]
+        lib.kbt_ind_rsi.argtypes = [vp, sz, i64, vp]
+        lib.kbt_ind_true_range.argtypes = [vp, vp, vp, sz, vp]
+        lib.kbt_ind_atr.argtypes = [vp, vp, vp, sz, i64, vp]
+        lib.kbt_ind_vwap.argtypes = [vp, vp, sz, vp]
+        lib.kbt_ind_bb_upper.argtypes = [vp, sz, i64, f64, vp]
+        lib.kbt_ind_bb_lower.argtypes = [vp, sz, i64, f64, vp]
+        lib.kbt_ind_cross_above.argtypes = [vp, vp, sz, vp]
+        lib.kbt_ind_cross_below.argtypes = [vp, vp, sz, vp]
+        lib.kbt_ind_clip.argtypes = [vp, sz, f64, f64, vp]
+        for _name in (
+            "kbt_ind_shift", "kbt_ind_diff", "kbt_ind_change", "kbt_ind_rolling_mean",
+            "kbt_ind_rolling_std", "kbt_ind_rolling_min", "kbt_ind_rolling_max",
+            "kbt_ind_zscore", "kbt_ind_ema", "kbt_ind_wma", "kbt_ind_rsi",
+            "kbt_ind_true_range", "kbt_ind_atr", "kbt_ind_vwap", "kbt_ind_bb_upper",
+            "kbt_ind_bb_lower", "kbt_ind_cross_above", "kbt_ind_cross_below", "kbt_ind_clip",
+        ):
+            getattr(lib, _name).restype = None
 
 
 def available() -> bool:
@@ -795,3 +823,141 @@ def options_simulate(
         "max_drawdown_pct": float(dd.value),
         "max_drawdown_duration_bars": int(dur.value),
     }
+
+
+def ind_available() -> bool:
+    lib = load_library()
+    return lib is not None and hasattr(lib, "kbt_ind_shift")
+
+
+def _ind_unary(fn_name, x, *scalars):
+    lib = load_library()
+    if lib is None or not hasattr(lib, fn_name):
+        raise RuntimeError("Rust indicator kernel unavailable")
+    a = _f64(x)
+    n = a.shape[0]
+    out = np.empty(n, dtype=np.float64)
+    fn = getattr(lib, fn_name)
+    argtypes = fn.argtypes
+    # Build ctypes arg list matching configured signature: array ptr, n, extra scalars..., out ptr
+    args = [a.ctypes.data, n]
+    for idx, sc in enumerate(scalars):
+        at = argtypes[2 + idx]
+        if at is ctypes.c_int64:
+            args.append(int(sc))
+        elif at is ctypes.c_double:
+            args.append(float(sc))
+        else:
+            args.append(int(sc))
+    args.append(out.ctypes.data)
+    fn(*args)
+    return out
+
+
+def ind_shift(x, period):
+    return _ind_unary("kbt_ind_shift", x, period)
+
+
+def ind_diff(x, period):
+    return _ind_unary("kbt_ind_diff", x, period)
+
+
+def ind_change(x, period):
+    return _ind_unary("kbt_ind_change", x, period)
+
+
+def ind_rolling_mean(x, window):
+    return _ind_unary("kbt_ind_rolling_mean", x, window)
+
+
+def ind_rolling_std(x, window, ddof):
+    return _ind_unary("kbt_ind_rolling_std", x, window, ddof)
+
+
+def ind_rolling_min(x, window):
+    return _ind_unary("kbt_ind_rolling_min", x, window)
+
+
+def ind_rolling_max(x, window):
+    return _ind_unary("kbt_ind_rolling_max", x, window)
+
+
+def ind_zscore(x, window):
+    return _ind_unary("kbt_ind_zscore", x, window)
+
+
+def ind_ema(x, period):
+    return _ind_unary("kbt_ind_ema", x, period)
+
+
+def ind_wma(x, period):
+    return _ind_unary("kbt_ind_wma", x, period)
+
+
+def ind_rsi(x, period):
+    return _ind_unary("kbt_ind_rsi", x, period)
+
+
+def ind_bb_upper(x, window, num_std):
+    return _ind_unary("kbt_ind_bb_upper", x, window, num_std)
+
+
+def ind_bb_lower(x, window, num_std):
+    return _ind_unary("kbt_ind_bb_lower", x, window, num_std)
+
+
+def ind_clip(x, lo, hi):
+    return _ind_unary("kbt_ind_clip", x, lo, hi)
+
+
+def ind_true_range(high, low, close):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_ind_true_range"):
+        raise RuntimeError("Rust indicator kernel unavailable")
+    h, l, c = _f64(high), _f64(low), _f64(close)
+    n = h.shape[0]
+    if l.shape[0] != n or c.shape[0] != n:
+        raise ValueError("high, low and close must have the same length")
+    out = np.empty(n, dtype=np.float64)
+    lib.kbt_ind_true_range(h.ctypes.data, l.ctypes.data, c.ctypes.data, n, out.ctypes.data)
+    return out
+
+
+def ind_atr(high, low, close, period):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_ind_atr"):
+        raise RuntimeError("Rust indicator kernel unavailable")
+    h, l, c = _f64(high), _f64(low), _f64(close)
+    n = h.shape[0]
+    if l.shape[0] != n or c.shape[0] != n:
+        raise ValueError("high, low and close must have the same length")
+    out = np.empty(n, dtype=np.float64)
+    lib.kbt_ind_atr(h.ctypes.data, l.ctypes.data, c.ctypes.data, n, int(period), out.ctypes.data)
+    return out
+
+
+def ind_vwap(price, volume):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_ind_vwap"):
+        raise RuntimeError("Rust indicator kernel unavailable")
+    p, v = _f64(price), _f64(volume)
+    n = p.shape[0]
+    if v.shape[0] != n:
+        raise ValueError("price and volume must have the same length")
+    out = np.empty(n, dtype=np.float64)
+    lib.kbt_ind_vwap(p.ctypes.data, v.ctypes.data, n, out.ctypes.data)
+    return out
+
+
+def ind_cross(a, b, above):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_ind_cross_above"):
+        raise RuntimeError("Rust indicator kernel unavailable")
+    aa, bb = _f64(a), _f64(b)
+    n = aa.shape[0]
+    if bb.shape[0] != n:
+        raise ValueError("cross_above/cross_below inputs must have the same length")
+    out = np.empty(n, dtype=np.uint8)
+    fn = lib.kbt_ind_cross_above if above else lib.kbt_ind_cross_below
+    fn(aa.ctypes.data, bb.ctypes.data, n, out.ctypes.data)
+    return out.astype(np.bool_)

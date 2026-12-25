@@ -144,3 +144,40 @@ def test_options_rust_matches_numba():
         assert ra["exit_idx"] == rb["exit_idx"]
         assert ra["exit_reason"] == rb["exit_reason"]
         assert ra["pnl"] == pytest.approx(rb["pnl"], abs=1e-5)
+
+
+def test_indicators_rust_matches_numba():
+    _require_native()
+    rng = np.random.default_rng(123)
+    n = 5000
+    x = 100.0 + np.cumsum(rng.normal(0.0, 1.0, n))
+    h = x + np.abs(rng.normal(0.0, 1.0, n))
+    l = x - np.abs(rng.normal(0.0, 1.0, n))
+    v = rng.uniform(1.0, 5.0, n)
+    x[50] = np.nan
+    x[2000] = np.nan
+    cases = {
+        "shift": lambda: kbt.indicators.shift(x, 1),
+        "diff": lambda: kbt.indicators.diff(x, 2),
+        "change": lambda: kbt.indicators.change(x, 2),
+        "sma": lambda: kbt.indicators.sma(x, 20),
+        "rolling_std": lambda: kbt.indicators.rolling_std(x, 20),
+        "rolling_min": lambda: kbt.indicators.rolling_min(x, 20),
+        "rolling_max": lambda: kbt.indicators.rolling_max(x, 20),
+        "zscore": lambda: kbt.indicators.zscore(x, 20),
+        "ema": lambda: kbt.indicators.ema(x, 20),
+        "wma": lambda: kbt.indicators.wma(x, 20),
+        "rsi": lambda: kbt.indicators.rsi(x, 14),
+        "true_range": lambda: kbt.indicators.true_range(h, l, x),
+        "atr": lambda: kbt.indicators.atr(h, l, x, 14),
+        "vwap": lambda: kbt.indicators.vwap(x, v),
+        "bb_upper": lambda: kbt.indicators.bb_upper(x, 20, 2.0),
+        "bb_lower": lambda: kbt.indicators.bb_lower(x, 20, 2.0),
+        "cross_above": lambda: kbt.indicators.cross_above(x, kbt.indicators.ema(x, 20)),
+        "cross_below": lambda: kbt.indicators.cross_below(x, kbt.indicators.ema(x, 20)),
+        "clip": lambda: kbt.indicators.clip(x, -1.0, 1.0),
+    }
+    r = _with_backend("rust", lambda: {k: f() for k, f in cases.items()})
+    nn = _with_backend("numba", lambda: {k: f() for k, f in cases.items()})
+    for k in cases:
+        np.testing.assert_allclose(r[k], nn[k], rtol=1e-12, atol=1e-12, equal_nan=True, err_msg=k)

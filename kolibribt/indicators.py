@@ -12,6 +12,8 @@ from typing import Any
 import numpy as np
 from numba import njit
 
+from . import _rust
+
 __all__ = [
     "shift",
     "diff",
@@ -42,6 +44,10 @@ def _as_f64(x: Any) -> np.ndarray:
     return np.ascontiguousarray(np.asarray(x, dtype=np.float64).reshape(-1))
 
 
+def _use_rust() -> bool:
+    return _rust.backend() == "rust" and _rust.ind_available()
+
+
 @njit(cache=True)
 def _shift_nb(x, period):
     n = x.shape[0]
@@ -55,18 +61,21 @@ def _shift_nb(x, period):
 
 def shift(x: Any, period: int = 1) -> np.ndarray:
     """Lag ``x`` by ``period`` bars (NaN at the start)."""
-    return _shift_nb(_as_f64(x), int(period))
+    a = _as_f64(x)
+    return _rust.ind_shift(a, int(period)) if _use_rust() else _shift_nb(a, int(period))
 
 
 def diff(x: Any, period: int = 1) -> np.ndarray:
     """``x[i] - x[i-period]`` (NaN at the start)."""
     a = _as_f64(x)
-    return a - shift(a, period)
+    return _rust.ind_diff(a, int(period)) if _use_rust() else a - shift(a, period)
 
 
 def change(x: Any, period: int = 1) -> np.ndarray:
     """Fractional change over ``period`` bars."""
     a = _as_f64(x)
+    if _use_rust():
+        return _rust.ind_change(a, int(period))
     prev = shift(a, period)
     with np.errstate(divide="ignore", invalid="ignore"):
         return np.where(prev != 0.0, a / prev - 1.0, np.nan)
@@ -99,7 +108,8 @@ def _rolling_mean_nb(x, window):
 
 
 def rolling_mean(x: Any, window: int) -> np.ndarray:
-    return _rolling_mean_nb(_as_f64(x), int(window))
+    a = _as_f64(x)
+    return _rust.ind_rolling_mean(a, int(window)) if _use_rust() else _rolling_mean_nb(a, int(window))
 
 
 def sma(x: Any, window: int) -> np.ndarray:
@@ -136,7 +146,8 @@ def _rolling_std_nb(x, window, ddof):
 
 
 def rolling_std(x: Any, window: int, ddof: int = 0) -> np.ndarray:
-    return _rolling_std_nb(_as_f64(x), int(window), int(ddof))
+    a = _as_f64(x)
+    return _rust.ind_rolling_std(a, int(window), int(ddof)) if _use_rust() else _rolling_std_nb(a, int(window), int(ddof))
 
 
 @njit(cache=True)
@@ -161,16 +172,20 @@ def _rolling_minmax_nb(x, window, is_max):
 
 
 def rolling_min(x: Any, window: int) -> np.ndarray:
-    return _rolling_minmax_nb(_as_f64(x), int(window), False)
+    a = _as_f64(x)
+    return _rust.ind_rolling_min(a, int(window)) if _use_rust() else _rolling_minmax_nb(a, int(window), False)
 
 
 def rolling_max(x: Any, window: int) -> np.ndarray:
-    return _rolling_minmax_nb(_as_f64(x), int(window), True)
+    a = _as_f64(x)
+    return _rust.ind_rolling_max(a, int(window)) if _use_rust() else _rolling_minmax_nb(a, int(window), True)
 
 
 def zscore(x: Any, window: int) -> np.ndarray:
     """Rolling z-score: ``(x - mean) / std`` (population std, ddof=0)."""
     a = _as_f64(x)
+    if _use_rust():
+        return _rust.ind_zscore(a, int(window))
     mu = rolling_mean(a, window)
     sd = rolling_std(a, window, 0)
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -201,7 +216,8 @@ def _ema_nb(x, period):
 
 def ema(x: Any, period: int) -> np.ndarray:
     """Exponential moving average seeded with the first valid value."""
-    return _ema_nb(_as_f64(x), int(period))
+    a = _as_f64(x)
+    return _rust.ind_ema(a, int(period)) if _use_rust() else _ema_nb(a, int(period))
 
 
 @njit(cache=True)
@@ -228,7 +244,8 @@ def _wma_nb(x, period):
 
 
 def wma(x: Any, period: int) -> np.ndarray:
-    return _wma_nb(_as_f64(x), int(period))
+    a = _as_f64(x)
+    return _rust.ind_wma(a, int(period)) if _use_rust() else _wma_nb(a, int(period))
 
 
 @njit(cache=True)
@@ -260,13 +277,16 @@ def _rsi_nb(x, period):
 
 def rsi(x: Any, period: int = 14) -> np.ndarray:
     """Wilder RSI (0..100)."""
-    return _rsi_nb(_as_f64(x), int(period))
+    a = _as_f64(x)
+    return _rust.ind_rsi(a, int(period)) if _use_rust() else _rsi_nb(a, int(period))
 
 
 def true_range(high: Any, low: Any, close: Any) -> np.ndarray:
     h = _as_f64(high)
     l = _as_f64(low)
     c = _as_f64(close)
+    if _use_rust():
+        return _rust.ind_true_range(h, l, c)
     prev = shift(c, 1)
     tr1 = h - l
     tr2 = np.abs(h - prev)
@@ -295,6 +315,8 @@ def _atr_nb(tr, period):
 
 def atr(high: Any, low: Any, close: Any, period: int = 14) -> np.ndarray:
     """Wilder Average True Range."""
+    if _use_rust():
+        return _rust.ind_atr(_as_f64(high), _as_f64(low), _as_f64(close), int(period))
     return _atr_nb(true_range(high, low, close), int(period))
 
 
@@ -321,7 +343,7 @@ def vwap(price: Any, volume: Any) -> np.ndarray:
     v = _as_f64(volume)
     if p.shape[0] != v.shape[0]:
         raise ValueError("price and volume must have the same length")
-    return _vwap_nb(p, v)
+    return _rust.ind_vwap(p, v) if _use_rust() else _vwap_nb(p, v)
 
 
 def bollinger_bands(x: Any, window: int = 20, num_std: float = 2.0):
@@ -334,11 +356,15 @@ def bollinger_bands(x: Any, window: int = 20, num_std: float = 2.0):
 
 def bb_upper(x: Any, window: int = 20, num_std: float = 2.0) -> np.ndarray:
     """Upper Bollinger band."""
+    if _use_rust():
+        return _rust.ind_bb_upper(_as_f64(x), int(window), float(num_std))
     return bollinger_bands(x, int(window), float(num_std))[2]
 
 
 def bb_lower(x: Any, window: int = 20, num_std: float = 2.0) -> np.ndarray:
     """Lower Bollinger band."""
+    if _use_rust():
+        return _rust.ind_bb_lower(_as_f64(x), int(window), float(num_std))
     return bollinger_bands(x, int(window), float(num_std))[0]
 
 
@@ -350,6 +376,8 @@ def cross_above(a: Any, b: Any) -> np.ndarray:
         aa = np.full(bb.shape, float(aa))
     if bb.ndim == 0:
         bb = np.full(aa.shape, float(bb))
+    if _use_rust():
+        return _rust.ind_cross(aa, bb, True)
     prev_a = shift(aa, 1)
     prev_b = shift(bb, 1)
     with np.errstate(invalid="ignore"):
@@ -364,6 +392,8 @@ def cross_below(a: Any, b: Any) -> np.ndarray:
         aa = np.full(bb.shape, float(aa))
     if bb.ndim == 0:
         bb = np.full(aa.shape, float(bb))
+    if _use_rust():
+        return _rust.ind_cross(aa, bb, False)
     prev_a = shift(aa, 1)
     prev_b = shift(bb, 1)
     with np.errstate(invalid="ignore"):
@@ -371,7 +401,8 @@ def cross_below(a: Any, b: Any) -> np.ndarray:
 
 
 def clip(x: Any, lo: float, hi: float) -> np.ndarray:
-    return np.clip(_as_f64(x), lo, hi)
+    a = _as_f64(x)
+    return _rust.ind_clip(a, float(lo), float(hi)) if _use_rust() else np.clip(a, lo, hi)
 
 
 def abs_(x: Any) -> np.ndarray:

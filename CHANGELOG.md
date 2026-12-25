@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.1
+- Pure-Rust technical indicators (`rust/src/indicators.rs`): shift, diff, change,
+  rolling mean/std/min/max, zscore, ema, wma, rsi, true_range, atr, vwap,
+  Bollinger bands, cross_above/cross_below, clip. Python indicator API dispatches
+  to Rust automatically (`KOLIBRIBT_BACKEND=auto`), Numba fallback retained.
+- Rust vs Numba parity test for all indicators (NaN semantics included); all
+  `true_range`/`atr` NaN propagation fixed to match NumPy.
+- Tests: 40 passed on both Rust and Numba backends; Rust unit tests 6 passed.
+
 ## 0.11.0
 - **Full Rust compute core**: the native crate now implements every hot engine:
   bar bitset/advanced/sweep (existing), tick/quote and L2 orderflow features,
