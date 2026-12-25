@@ -237,6 +237,12 @@ What is included:
   matplotlib helpers (`pip install "kolibribt[plot]"`).
 
 See `examples/` (quickstart, sweep, validation, report) and `docs/` for details.
+Documentation site: https://turgutcaibre00-svg.github.io/kolibribt/
+
+**Fast sweep template:** when `sweep` is called with `long_entry = "<col> > p"`,
+`short_entry = "<col> < -p"`, param-independent exits and no advanced features,
+the sweep is routed through the batch threshold engine (numba/Rust), avoiding
+per-config rule evaluation (~4 ms/config vs ~10-15 ms/config).
 
 ## Native Rust backend (0.6)
 

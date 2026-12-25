@@ -1,0 +1,33 @@
+# KolibriBT
+
+Fast, event-sparse bar backtesting engine with a Nautilus-like execution model.
+Built for sweeping thousands of parameter sets over millions of one-second bars
+in seconds.
+
+**Highlights**
+
+- numba and native Rust cores (same semantics, bit-exact parity tests)
+- RS/TP/SL style bar strategies, limit/stop entries, partial take-profit,
+  trailing/breakeven, time exits, position-sizing modes
+- safe rule DSL compiled to numba (or fused directly to bitsets)
+- Strategy / Result / SweepResult / WalkForwardResult API, `from_signals`
+- Monte Carlo, Deflated Sharpe, PBO (CSCV), walk-forward re-selection
+- multi-symbol portfolios, metrics, monthly/drawdown tables, HTML tearsheet
+- optional matplotlib plotting; CSV/Parquet loaders with CME trading days
+
+```python
+import kolibribt as kbt
+
+res = (
+    kbt.Strategy.create("microprice")
+    .long_entry("microprice_dev > thr")
+    .short_entry("microprice_dev < -thr")
+    .long_exit("microprice_dev < 0.0")
+    .short_exit("microprice_dev > 0.0")
+    .params(thr=[0.5, 1.0, 1.5])
+    .stop_loss(ticks=20, tick_size=0.25)
+    .take_profit(ticks=40, tick_size=0.25)
+    .run(data, params={"thr": 1.0}, day_end=day_end)
+)
+print(res.summary())
+```

@@ -1096,6 +1096,30 @@ pub struct AdvResult {
     pub max_dur: i64,
 }
 
+fn block_summary_adv(high: &[f64], low: &[f64], block_size: usize) -> (Vec<f64>, Vec<f64>) {
+    let n = high.len();
+    let nb = (n + block_size - 1) / block_size;
+    let mut hi = vec![0.0f64; nb];
+    let mut lo = vec![0.0f64; nb];
+    for b in 0..nb {
+        let s0 = b * block_size;
+        let e = (s0 + block_size).min(n);
+        let mut hm = high[s0];
+        let mut lm = low[s0];
+        for i in (s0 + 1)..e {
+            if high[i] > hm {
+                hm = high[i];
+            }
+            if low[i] < lm {
+                lm = low[i];
+            }
+        }
+        hi[b] = hm;
+        lo[b] = lm;
+    }
+    (hi, lo)
+}
+
 pub fn simulate_advanced_core(
     open: &[f64],
     high: &[f64],
@@ -1157,6 +1181,13 @@ pub fn simulate_advanced_core(
     let mut max_dur: i64 = 0;
     let mut had_sample = false;
     let mut last_sample_eq = init_cash;
+
+    let fast_mode = trail_frac <= 0.0 && be_trigger_frac <= 0.0;
+    let (adv_hi_max, adv_lo_min) = if fast_mode {
+        block_summary_adv(high, low, 128)
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     let mut finished = false;
     while !finished {
@@ -1272,6 +1303,467 @@ pub fn simulate_advanced_core(
         let mut j = gu;
         let mut exit_pending = false;
 
+        if fast_mode {
+            let gu_saved = gu;
+            loop {
+                if exit_pending {
+                    let oj2 = open[j];
+                    let (ex, gross) = if pos > 0 {
+                        let exv = oj2 * (1.0 - slip_frac);
+                        (exv, (exv - entry) * pos_size)
+                    } else {
+                        let exv = oj2 * (1.0 + slip_frac);
+                        (exv, (entry - exv) * pos_size)
+                    };
+                    let p = gross - ex * pos_size * fee_frac - entry_fee_rem;
+                    cash += p;
+                    pnls[nt] = p;
+                    if record_trades {
+                        tr_entry[nt] = gu_saved as i64;
+                        tr_exit[nt] = j as i64;
+                        tr_epx[nt] = entry;
+                        tr_xpx[nt] = ex;
+                        tr_side[nt] = pos;
+                        tr_reason[nt] = REASON_SIGNAL;
+                    }
+                    nt += 1;
+                    last_eq = cash;
+                    if j as i64 == next_de && day_k < nd {
+                        day_eq[day_k] = last_eq;
+                        day_k += 1;
+                        next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
+                    }
+                    let _ = pos;
+                    i = j;
+                    break;
+                }
+                let time_bar: usize = if max_bars > 0 { gu_saved + max_bars as usize } else { usize::MAX };
+                if j >= time_bar {
+                    let oj3 = open[j];
+                    let (ex, gross) = if pos > 0 {
+                        let exv = oj3 * (1.0 - slip_frac);
+                        (exv, (exv - entry) * pos_size)
+                    } else {
+                        let exv = oj3 * (1.0 + slip_frac);
+                        (exv, (entry - exv) * pos_size)
+                    };
+                    let p = gross - ex * pos_size * fee_frac - entry_fee_rem;
+                    cash += p;
+                    pnls[nt] = p;
+                    if record_trades {
+                        tr_entry[nt] = gu_saved as i64;
+                        tr_exit[nt] = j as i64;
+                        tr_epx[nt] = entry;
+                        tr_xpx[nt] = ex;
+                        tr_side[nt] = pos;
+                        tr_reason[nt] = REASON_TIME;
+                    }
+                    nt += 1;
+                    last_eq = cash;
+                    if j as i64 == next_de && day_k < nd {
+                        day_eq[day_k] = last_eq;
+                        day_k += 1;
+                        next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
+                    }
+                    let _ = pos;
+                    i = j;
+                    break;
+                }
+
+                let sig_bar = if pos > 0 {
+                    if xl_c == usize::MAX || xl_c < j {
+                        xl_c = next_set_bit(xl_bits, n, j);
+                    }
+                    xl_c
+                } else {
+                    if xs_c == usize::MAX || xs_c < j {
+                        xs_c = next_set_bit(xs_bits, n, j);
+                    }
+                    xs_c
+                };
+                let mut limit = n - 1;
+                if sig_bar < limit {
+                    limit = sig_bar;
+                }
+                if max_bars > 0 && time_bar > 0 && time_bar - 1 < limit {
+                    limit = time_bar - 1;
+                }
+                let barr_bar = if j > limit {
+                    limit + 1
+                } else {
+                    next_barrier(high, low, &adv_hi_max, &adv_lo_min, 128, j, limit, pos, stop, tp)
+                };
+                let mut q_end = barr_bar;
+                if sig_bar < q_end {
+                    q_end = sig_bar;
+                }
+                if time_bar < q_end {
+                    q_end = time_bar;
+                }
+                if n < q_end {
+                    q_end = n;
+                }
+
+                // quiet bars [j, q_end): mark to market only
+                while j < q_end {
+                    let cj = close[j];
+                    if pos > 0 {
+                        if cj >= peak_px {
+                            peak_eq = cash + pos_size * (cj - entry) - entry_fee_rem;
+                            peak_px = cj;
+                            peak_bar = j as i64;
+                            trough_px = f64::INFINITY;
+                        } else {
+                            if cj < trough_px {
+                                trough_px = cj;
+                                let dd = (cash + pos_size * (cj - entry) - entry_fee_rem) / peak_eq - 1.0;
+                                if dd < -max_dd_pct / 100.0 {
+                                    max_dd_pct = -dd * 100.0;
+                                }
+                            }
+                            let dur = j as i64 - peak_bar;
+                            if dur > max_dur {
+                                max_dur = dur;
+                            }
+                            last_sample_eq = cash + pos_size * (cj - entry) - entry_fee_rem;
+                            had_sample = true;
+                        }
+                    } else if cj <= peak_px {
+                        peak_eq = cash + pos_size * (entry - cj) - entry_fee_rem;
+                        peak_px = cj;
+                        peak_bar = j as i64;
+                        trough_px = f64::NEG_INFINITY;
+                    } else {
+                        if cj > trough_px {
+                            trough_px = cj;
+                            let dd = (cash + pos_size * (entry - cj) - entry_fee_rem) / peak_eq - 1.0;
+                            if dd < -max_dd_pct / 100.0 {
+                                max_dd_pct = -dd * 100.0;
+                            }
+                        }
+                        let dur = j as i64 - peak_bar;
+                        if dur > max_dur {
+                            max_dur = dur;
+                        }
+                        last_sample_eq = cash + pos_size * (entry - cj) - entry_fee_rem;
+                        had_sample = true;
+                    }
+                    if j as i64 == next_de && day_k < nd {
+                        last_eq = if pos > 0 {
+                            cash + pos_size * (cj - entry) - entry_fee_rem
+                        } else {
+                            cash + pos_size * (entry - cj) - entry_fee_rem
+                        };
+                        day_eq[day_k] = last_eq;
+                        day_k += 1;
+                        next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
+                    }
+                    j += 1;
+                }
+
+                if j >= n {
+                    let cj2 = close[n - 1];
+                    let gross = if pos > 0 { (cj2 - entry) * pos_size } else { (entry - cj2) * pos_size };
+                    let p = gross - cj2 * pos_size * fee_frac;
+                    pnls[nt] = p;
+                    if record_trades {
+                        tr_entry[nt] = gu_saved as i64;
+                        tr_exit[nt] = (n - 1) as i64;
+                        tr_epx[nt] = entry;
+                        tr_xpx[nt] = cj2;
+                        tr_side[nt] = pos;
+                        tr_reason[nt] = REASON_END;
+                    }
+                    nt += 1;
+                    cash += p;
+                    finished = true;
+                    break;
+                }
+                if j >= time_bar {
+                    continue;
+                }
+                if j == barr_bar {
+                    let oo = open[j];
+                    let hh = high[j];
+                    let ll = low[j];
+                    let mut hit = false;
+                    let mut is_stop = false;
+                    let mut hit_px = 0.0f64;
+                    if pos > 0 {
+                        if stop > 0.0 && ll <= stop {
+                            hit = true;
+                            is_stop = true;
+                            hit_px = if oo < stop { oo } else { stop };
+                        } else if tp > 0.0 && hh >= tp {
+                            hit = true;
+                            is_stop = false;
+                            hit_px = if oo > tp { oo } else { tp };
+                        }
+                    } else if stop > 0.0 && hh >= stop {
+                        hit = true;
+                        is_stop = true;
+                        hit_px = if oo > stop { oo } else { stop };
+                    } else if tp > 0.0 && ll <= tp {
+                        hit = true;
+                        is_stop = false;
+                        hit_px = if oo < tp { oo } else { tp };
+                    }
+                    if hit {
+                        let (ex, gross) = if pos > 0 {
+                            let exv = if is_stop { hit_px * (1.0 - slip_frac) } else { hit_px };
+                            (exv, (exv - entry) * pos_size)
+                        } else {
+                            let exv = if is_stop { hit_px * (1.0 + slip_frac) } else { hit_px };
+                            (exv, (entry - exv) * pos_size)
+                        };
+                        if !is_stop && partial_frac > 0.0 && !partial_done {
+                            let qty = pos_size * partial_frac;
+                            let fee_part = ex * qty * fee_frac;
+                            let entry_fee_part = entry_fee_rem * partial_frac;
+                            let p = gross * partial_frac - fee_part - entry_fee_part;
+                            cash += p;
+                            pnls[nt] = p;
+                            if record_trades {
+                                tr_entry[nt] = gu_saved as i64;
+                                tr_exit[nt] = j as i64;
+                                tr_epx[nt] = entry;
+                                tr_xpx[nt] = ex;
+                                tr_side[nt] = pos;
+                                tr_reason[nt] = REASON_PARTIAL;
+                            }
+                            nt += 1;
+                            pos_size -= qty;
+                            entry_fee_rem -= entry_fee_part;
+                            partial_done = true;
+                            peak_px = if pos > 0 {
+                                entry + (peak_eq - cash + entry_fee_rem) / pos_size
+                            } else {
+                                entry - (peak_eq - cash + entry_fee_rem) / pos_size
+                            };
+                            trough_px = if pos > 0 { f64::INFINITY } else { f64::NEG_INFINITY };
+                            if tp2_frac > 0.0 {
+                                tp = if pos > 0 { entry * (1.0 + tp2_frac) } else { entry * (1.0 - tp2_frac) };
+                            } else {
+                                tp = 0.0;
+                            }
+                            // mark close at the partial bar, then check exit signal at close
+                            let cj = close[j];
+                            if pos > 0 {
+                                if cj >= peak_px {
+                                    peak_eq = cash + pos_size * (cj - entry) - entry_fee_rem;
+                                    peak_px = cj;
+                                    peak_bar = j as i64;
+                                    trough_px = f64::INFINITY;
+                                } else {
+                                    if cj < trough_px {
+                                        trough_px = cj;
+                                        let dd = (cash + pos_size * (cj - entry) - entry_fee_rem) / peak_eq - 1.0;
+                                        if dd < -max_dd_pct / 100.0 {
+                                            max_dd_pct = -dd * 100.0;
+                                        }
+                                    }
+                                    let dur = j as i64 - peak_bar;
+                                    if dur > max_dur {
+                                        max_dur = dur;
+                                    }
+                                    last_sample_eq = cash + pos_size * (cj - entry) - entry_fee_rem;
+                                    had_sample = true;
+                                }
+                            } else if cj <= peak_px {
+                                peak_eq = cash + pos_size * (entry - cj) - entry_fee_rem;
+                                peak_px = cj;
+                                peak_bar = j as i64;
+                                trough_px = f64::NEG_INFINITY;
+                            } else {
+                                if cj > trough_px {
+                                    trough_px = cj;
+                                    let dd = (cash + pos_size * (entry - cj) - entry_fee_rem) / peak_eq - 1.0;
+                                    if dd < -max_dd_pct / 100.0 {
+                                        max_dd_pct = -dd * 100.0;
+                                    }
+                                }
+                                let dur = j as i64 - peak_bar;
+                                if dur > max_dur {
+                                    max_dur = dur;
+                                }
+                                last_sample_eq = cash + pos_size * (entry - cj) - entry_fee_rem;
+                                had_sample = true;
+                            }
+                            if j as i64 == next_de && day_k < nd {
+                                last_eq = if pos > 0 {
+                                    cash + pos_size * (cj - entry) - entry_fee_rem
+                                } else {
+                                    cash + pos_size * (entry - cj) - entry_fee_rem
+                                };
+                                day_eq[day_k] = last_eq;
+                                day_k += 1;
+                                next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
+                            }
+                            if pos > 0 {
+                                if xl_c == usize::MAX || xl_c < j {
+                                    xl_c = next_set_bit(xl_bits, n, j);
+                                }
+                                if xl_c == j {
+                                    exit_pending = true;
+                                }
+                            } else {
+                                if xs_c == usize::MAX || xs_c < j {
+                                    xs_c = next_set_bit(xs_bits, n, j);
+                                }
+                                if xs_c == j {
+                                    exit_pending = true;
+                                }
+                            }
+                            j += 1;
+                            if j >= n {
+                                let cj2 = close[n - 1];
+                                let gross2 = if pos > 0 { (cj2 - entry) * pos_size } else { (entry - cj2) * pos_size };
+                                let p2 = gross2 - cj2 * pos_size * fee_frac;
+                                pnls[nt] = p2;
+                                if record_trades {
+                                    tr_entry[nt] = gu_saved as i64;
+                                    tr_exit[nt] = (n - 1) as i64;
+                                    tr_epx[nt] = entry;
+                                    tr_xpx[nt] = cj2;
+                                    tr_side[nt] = pos;
+                                    tr_reason[nt] = REASON_END;
+                                }
+                                nt += 1;
+                                cash += p2;
+                                finished = true;
+                                break;
+                            }
+                            continue;
+                        } else {
+                            let p = gross - ex * pos_size * fee_frac - entry_fee_rem;
+                            cash += p;
+                            pnls[nt] = p;
+                            if record_trades {
+                                tr_entry[nt] = gu_saved as i64;
+                                tr_exit[nt] = j as i64;
+                                tr_epx[nt] = entry;
+                                tr_xpx[nt] = ex;
+                                tr_side[nt] = pos;
+                                tr_reason[nt] = if is_stop { REASON_STOP } else { REASON_TP };
+                            }
+                            nt += 1;
+                            pos = 0;
+                            last_eq = cash;
+                            if cash >= peak_eq {
+                                peak_eq = cash;
+                                peak_bar = j as i64;
+                            } else {
+                                let dur = j as i64 - peak_bar;
+                                if dur > max_dur {
+                                    max_dur = dur;
+                                }
+                                let dd = cash / peak_eq - 1.0;
+                                if dd < -max_dd_pct / 100.0 {
+                                    max_dd_pct = -dd * 100.0;
+                                }
+                            }
+                            last_sample_eq = cash;
+                            had_sample = true;
+                            if j as i64 == next_de && day_k < nd {
+                                day_eq[day_k] = last_eq;
+                                day_k += 1;
+                                next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
+                            }
+                            i = if j == gu_saved { j } else { j + 1 };
+                            break;
+                        }
+                    }
+                }
+
+                // j == sig_bar (< barr_bar, < time_bar): close mark, arm exit at next open
+                let cj = close[j];
+                if pos > 0 {
+                    if cj >= peak_px {
+                        peak_eq = cash + pos_size * (cj - entry) - entry_fee_rem;
+                        peak_px = cj;
+                        peak_bar = j as i64;
+                        trough_px = f64::INFINITY;
+                    } else {
+                        if cj < trough_px {
+                            trough_px = cj;
+                            let dd = (cash + pos_size * (cj - entry) - entry_fee_rem) / peak_eq - 1.0;
+                            if dd < -max_dd_pct / 100.0 {
+                                max_dd_pct = -dd * 100.0;
+                            }
+                        }
+                        let dur = j as i64 - peak_bar;
+                        if dur > max_dur {
+                            max_dur = dur;
+                        }
+                        last_sample_eq = cash + pos_size * (cj - entry) - entry_fee_rem;
+                        had_sample = true;
+                    }
+                } else if cj <= peak_px {
+                    peak_eq = cash + pos_size * (entry - cj) - entry_fee_rem;
+                    peak_px = cj;
+                    peak_bar = j as i64;
+                    trough_px = f64::NEG_INFINITY;
+                } else {
+                    if cj > trough_px {
+                        trough_px = cj;
+                        let dd = (cash + pos_size * (entry - cj) - entry_fee_rem) / peak_eq - 1.0;
+                        if dd < -max_dd_pct / 100.0 {
+                            max_dd_pct = -dd * 100.0;
+                        }
+                    }
+                    let dur = j as i64 - peak_bar;
+                    if dur > max_dur {
+                        max_dur = dur;
+                    }
+                    last_sample_eq = cash + pos_size * (entry - cj) - entry_fee_rem;
+                    had_sample = true;
+                }
+                if j as i64 == next_de && day_k < nd {
+                    last_eq = if pos > 0 {
+                        cash + pos_size * (cj - entry) - entry_fee_rem
+                    } else {
+                        cash + pos_size * (entry - cj) - entry_fee_rem
+                    };
+                    day_eq[day_k] = last_eq;
+                    day_k += 1;
+                    next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
+                }
+                if pos > 0 {
+                    if xl_c == usize::MAX || xl_c < j {
+                        xl_c = next_set_bit(xl_bits, n, j);
+                    }
+                    if xl_c == j {
+                        exit_pending = true;
+                    }
+                } else {
+                    if xs_c == usize::MAX || xs_c < j {
+                        xs_c = next_set_bit(xs_bits, n, j);
+                    }
+                    if xs_c == j {
+                        exit_pending = true;
+                    }
+                }
+                j += 1;
+                if j >= n {
+                    let cj2 = close[n - 1];
+                    let gross = if pos > 0 { (cj2 - entry) * pos_size } else { (entry - cj2) * pos_size };
+                    let p = gross - cj2 * pos_size * fee_frac;
+                    pnls[nt] = p;
+                    if record_trades {
+                        tr_entry[nt] = gu_saved as i64;
+                        tr_exit[nt] = (n - 1) as i64;
+                        tr_epx[nt] = entry;
+                        tr_xpx[nt] = cj2;
+                        tr_side[nt] = pos;
+                        tr_reason[nt] = REASON_END;
+                    }
+                    nt += 1;
+                    cash += p;
+                    finished = true;
+                    break;
+                }
+            }
+        } else {
         loop {
             if exit_pending {
                 let oj2 = open[j];
@@ -1560,6 +2052,8 @@ pub fn simulate_advanced_core(
                 break;
             }
         }
+        }
+
     }
 
     while day_k < nd {

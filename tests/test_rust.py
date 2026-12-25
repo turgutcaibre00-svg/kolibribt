@@ -156,3 +156,62 @@ def test_rust_advanced_matches_numba():
     for key in ("entry_idx", "exit_idx", "reason", "side"):
         np.testing.assert_array_equal(c1.trade_arrays[key], c2.trade_arrays[key])
     np.testing.assert_allclose(c1.trade_arrays["exit_price"], c2.trade_arrays["exit_price"], atol=1e-12)
+
+
+def test_rust_advanced_fast_branch_no_trail_matches_numba():
+    o, h, l, c, f, de = _data(4000, 91)
+    data = {"open": o, "high": h, "low": l, "close": c, "dev": f}
+    st = (
+        kbt.Strategy.create("advfast")
+        .long_entry("dev > 0.5")
+        .short_entry("dev < -0.5")
+        .long_exit("dev < 0.0")
+        .short_exit("dev > 0.0")
+        .stop_loss(fraction=0.004)
+        .take_profit(fraction=0.003)
+        .exit_after_bars(80)
+        .partial_take_profit(0.5, second_target_fraction=0.006)
+        .entry_orders("limit", fraction=0.00005, ttl_bars=5)
+        .sizing("risk", 0.01)
+        .fees(frac=0.00002)
+        .slippage(frac=0.00001)
+    )
+    _rust.set_backend("numba")
+    try:
+        a = st.run(data, day_end=de)
+    finally:
+        _rust.set_backend("rust")
+    try:
+        b = st.run(data, day_end=de)
+    finally:
+        _rust.set_backend("auto")
+    assert a.n_trades == b.n_trades > 0
+    np.testing.assert_allclose(a.day_eq, b.day_eq, atol=1e-12)
+    np.testing.assert_allclose(a.pnls, b.pnls, atol=1e-12)
+    assert abs(a.max_drawdown_pct - b.max_drawdown_pct) < 1e-12
+    assert a.max_drawdown_duration_bars == b.max_drawdown_duration_bars
+    for key in ("entry_idx", "exit_idx", "reason", "side"):
+        np.testing.assert_array_equal(a.trade_arrays[key], b.trade_arrays[key])
+
+
+def test_strategy_template_sweep_matches_per_config():
+    o, h, l, c, f, de = _data(3000, 12)
+    data = {"open": o, "high": h, "low": l, "close": c, "dev": f}
+    st = (
+        kbt.Strategy.create("tmpl")
+        .long_entry("dev > thr")
+        .short_entry("dev < -thr")
+        .long_exit("dev < 0.0")
+        .short_exit("dev > 0.0")
+        .stop_loss(ticks=20, tick_size=0.25)
+        .take_profit(ticks=40, tick_size=0.25)
+    )
+    thrs = [-0.3, 0.2, 0.7]
+    sw = st.sweep(data, {"thr": thrs}, day_end=de, workers=2)
+    for k, t in enumerate(thrs):
+        r = st.run(data, params={"thr": t}, day_end=de, record_trades=False)
+        assert sw.results[k].n_trades == r.n_trades
+        np.testing.assert_allclose(sw.results[k].day_eq, r.day_eq, atol=1e-12)
+        np.testing.assert_allclose(sw.results[k].pnls, r.pnls, atol=1e-12)
+        assert abs(sw.results[k].max_drawdown_pct - r.max_drawdown_pct) < 1e-12
+        assert sw.results[k].max_drawdown_duration_bars == r.max_drawdown_duration_bars

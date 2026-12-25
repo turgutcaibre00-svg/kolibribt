@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import itertools
 import math
 import os
@@ -1128,6 +1129,45 @@ class Strategy:
             ctx = self._slice_context(ctx, day_slice) if day_slice is not None else ctx
             for key in self._rules:
                 self._compile_rule(key, tuple(ctx["columns"].keys()), param_names)
+        # Fast batch path for the common threshold template:
+        # long_entry: col > p, short_entry: col < -p, param-independent exits,
+        # no advanced features. Equivalent to the per-config path (numba/Rust
+        # batch sweep over the same feature with the same semantics).
+        tmpl = self._threshold_template(ctx if not multi else None, grid, names, multi)
+        if tmpl is not None:
+            col, pname, thrs, xl_bits, xs_bits, sl, tp, fee_frac, slip_frac = tmpl
+            if workers is None:
+                workers = min(4, os.cpu_count() or 1)
+            res = kbt.sweep_thresholds(
+                ctx["columns"][col], [float(t) for t in thrs],
+                exit_long_bars=self._bits_to_indices(xl_bits, ctx["n"]),
+                exit_short_bars=self._bits_to_indices(xs_bits, ctx["n"]),
+                open_=ctx["frame"]["open"], high=ctx["frame"]["high"],
+                low=ctx["frame"]["low"], close=ctx["frame"]["close"],
+                day_end=ctx["day_end"], blocks=ctx["blocks"], contracts=float(self.contracts),
+                sl_stop=float(sl), tp_stop=float(tp), fees_frac=float(fee_frac),
+                slip_frac=float(slip_frac), init_cash=float(self.init_cash),
+                workers=int(workers),
+            )
+            out: list[Result] = []
+            for r in res:
+                out.append(Result(
+                    name=self.name,
+                    params={pname: r["threshold"]},
+                    day_eq=r["day_eq"] / float(self.init_cash),
+                    pnls=r["pnls"],
+                    n_trades=r["n_trades"],
+                    max_drawdown_pct=float(r["max_drawdown_pct"]),
+                    max_drawdown_duration_bars=int(r["max_drawdown_duration_bars"]),
+                    init_cash=float(self.init_cash),
+                    day_labels=ctx.get("day_labels"),
+                    n_bars=int(ctx["n"]),
+                    extra={"sl_stop": sl, "tp_stop": tp, "fee_frac": fee_frac, "slip_frac": slip_frac},
+                    trade_arrays=None,
+                    symbol=None,
+                ))
+            return SweepResult(out, [pname], {pname: thrs})
+
         if names:
             combos = [dict(zip(names, vals)) for vals in itertools.product(*(grid[k] for k in names))]
         else:
@@ -1221,6 +1261,88 @@ class Strategy:
             with ThreadPoolExecutor(max_workers=workers) as ex:
                 results = list(ex.map(_job, combos))
         return SweepResult(results, names, grid)
+
+    @staticmethod
+    def _bits_to_indices(bits: np.ndarray, n: int) -> np.ndarray:
+        raw = np.ascontiguousarray(bits).view(np.uint8)
+        arr = np.unpackbits(raw, bitorder="little")[:n]
+        return np.flatnonzero(arr).astype(np.int64)
+
+    def _threshold_template(self, ctx: dict[str, Any] | None, grid: dict[str, list[Any]], names: list[str], multi: bool):
+        """Detect ``long: col > p, short: col < -p`` with param-free exits.
+
+        Returns ``(col, pname, thresholds, xl_bits, xs_bits, sl, tp, fee_frac,
+        slip_frac)`` when the strategy is exactly this template and no advanced
+        feature is enabled, else ``None``.
+        """
+        if multi or ctx is None or len(names) != 1:
+            return None
+        if self.trail_spec or self.be_spec or self.max_bars > 0 or self.sizing_mode != "fixed":
+            return None
+        if bool(self.partial_spec) or self.entry_order_spec.get("type", "market") != "market":
+            return None
+        pname = names[0]
+        if pname in ("stop_ticks", "target_ticks", "rr"):
+            return None
+        thr_vals = grid.get(pname, [])
+        if not thr_vals or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in thr_vals):
+            return None
+        rules = self._rules
+        if not all(isinstance(rules.get(k), (str, type(None))) for k in ("long_entry", "short_entry", "long_exit", "short_exit")):
+            return None
+        try:
+            long_tree = ast.parse(str(rules.get("long_entry")), mode="eval").body
+            short_tree = ast.parse(str(rules.get("short_entry")), mode="eval").body
+        except SyntaxError:
+            return None
+
+        def is_col_op_param(node: ast.AST, col_op: type) -> str | None:
+            if not isinstance(node, ast.Compare) or len(node.ops) != 1 or len(node.comparators) != 1:
+                return None
+            if not isinstance(node.ops[0], col_op):
+                return None
+            left, right = node.left, node.comparators[0]
+            if isinstance(left, ast.Name) and left.id in ctx["columns"]:
+                if isinstance(right, ast.Name) and right.id == pname:
+                    return left.id
+            return None
+
+        def is_col_op_neg_param(node: ast.AST) -> str | None:
+            if not isinstance(node, ast.Compare) or len(node.ops) != 1 or len(node.comparators) != 1:
+                return None
+            if not isinstance(node.ops[0], ast.Lt):
+                return None
+            left, right = node.left, node.comparators[0]
+            if not (isinstance(left, ast.Name) and left.id in ctx["columns"]):
+                return None
+            if isinstance(right, ast.UnaryOp) and isinstance(right.op, ast.USub) and isinstance(right.operand, ast.Name) and right.operand.id == pname:
+                return left.id
+            return None
+
+        col = is_col_op_param(long_tree, ast.Gt)
+        col_s = is_col_op_neg_param(short_tree)
+        if col is None or col_s is None or col != col_s:
+            return None
+        # exits must be param-independent
+        param_names = [pname]
+        try:
+            for key in ("long_exit", "short_exit"):
+                rule = rules.get(key)
+                if isinstance(rule, str):
+                    ce = self._compile_rule(key, tuple(ctx["columns"].keys()), param_names)
+                    if ce is not None and pname in ce.params:
+                        return None
+        except RuleError:
+            return None
+        # risk fractions must not depend on the swept param
+        sl, tp, fee_frac, slip_frac, trail, be = self._fractions(ctx, {})
+        if trail > 0.0 or be > 0.0:
+            return None
+        dummy = {pname: float(thr_vals[0])}
+        params_any = dummy
+        xl_bits = self._bits_for_rule("long_exit", ctx, params_any, param_names)
+        xs_bits = self._bits_for_rule("short_exit", ctx, params_any, param_names)
+        return col, pname, list(thr_vals), xl_bits, xs_bits, sl, tp, fee_frac, slip_frac
 
     def _slice_context(self, ctx: dict[str, Any], day_slice: tuple[int, int] | None) -> dict[str, Any]:
         if day_slice is None:

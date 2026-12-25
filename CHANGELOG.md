@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.0
+- Strategy.sweep fast template path: detects `long: col > p, short: col < -p`
+  with param-free exits and no advanced features; runs the batch threshold sweep
+  (numba or Rust backend) instead of per-config rule eval + kernel. Parity with
+  per-config path verified (including negative thresholds).
+- Rust advanced kernel fast mode: when trailing/breakeven are disabled, the
+  in-market loop jumps between events (block barrier summaries, time exit and
+  exit-signal events) instead of bar-by-bar; parity across limit/stop/time/
+  partial/sizing combinations verified.
+- Docs site built with mkdocs-material and deployed to GitHub Pages
+  (https://turgutcaibre00-svg.github.io/kolibribt/); docs/: index, quickstart,
+  rules, api, benchmarks; mkdocs.yml; PyPI build (python -m build) checked with
+  twine; release workflow template in ci/release-pypi.yml.
+- Tests: 25 passed; parity 200/200.
+
 ## 0.8.0
 - Fused rule -> bitset compilation (`CompiledExpression.eval_bits`): pure
   element-wise boolean rules (comparisons / `& | ~ and or not` / if-expressions
