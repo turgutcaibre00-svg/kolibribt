@@ -210,6 +210,34 @@ def _configure(lib: ctypes.CDLL) -> None:
             getattr(lib, _name).restype = None
 
 
+def io_parquet_available() -> bool:
+    lib = load_library()
+    return lib is not None and hasattr(lib, "kbt_io_parquet_to_json")
+
+
+def io_table_to_json(path: str, fmt: str) -> str:
+    lib = load_library()
+    fn_name = {"parquet": "kbt_io_parquet_to_json", "feather": "kbt_io_feather_to_json",
+               "arrow": "kbt_io_feather_to_json", "ipc": "kbt_io_feather_to_json"}.get(fmt)
+    if lib is None or fn_name is None or not hasattr(lib, fn_name):
+        raise RuntimeError(f"Rust {fmt} IO unavailable")
+    fn = getattr(lib, fn_name)
+    if not getattr(lib, "_kbt_io_pq_cfg", False):
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+        fn.restype = ctypes.c_int
+        lib._kbt_io_pq_cfg = True
+    pb = str(path).encode("utf-8")
+    need = ctypes.c_size_t(0)
+    rc = fn(pb, 0, 0, ctypes.byref(need))
+    if rc not in (0, 2):
+        raise ValueError(f"Rust {fmt} parse failed (code {rc})")
+    buf = ctypes.create_string_buffer(int(need.value))
+    rc = fn(pb, buf, int(need.value), ctypes.byref(need))
+    if rc != 0:
+        raise ValueError(f"Rust {fmt} parse failed (code {rc})")
+    return buf.raw[: int(need.value)].decode("utf-8")
+
+
 def io_csv_available() -> bool:
     lib = load_library()
     return lib is not None and hasattr(lib, "kbt_io_csv_to_json")

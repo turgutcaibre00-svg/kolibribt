@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.6
+- Pure-Rust Parquet reader (`rust/src/io_parquet.rs`, apache/arrow-rs 60.2):
+  numeric/boolean/timestamp columns -> JSON arrays; `io.load_parquet` dispatches
+  to Rust with pandas fallback. Feather/Arrow-IPC remains pandas fallback
+  (FileReader integration needs a follow-up). Snappy support; zstd disabled due
+  local cc-rs toolchain issue on this machine.
+- Rust-vs-pandas Parquet parity check; remaining non-visual Python: Feather/Arrow
+  IPC, Strategy/sweep/walk-forward orchestration.
+
 ## 0.11.5
 - Pure-Rust CSV reader (`rust/src/io_csv.rs`) returning column arrays as JSON;
   `io.load_csv` dispatches to Rust (Parquet/Arrow still pandas). Rust-vs-pandas

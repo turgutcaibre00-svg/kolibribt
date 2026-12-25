@@ -1,6 +1,6 @@
 [package]
 name = "kolibribt_core"
-version = "0.11.5"
+version = "0.11.6"
 edition = "2021"
 
 [lib]
@@ -15,3 +15,7 @@ panic = "abort"
 
 [dependencies]
 libm = "0.2"
+arrow-array = "60.2"
+arrow-schema = "60.2"
+arrow-ipc = "60.2"
+parquet = { version = "60.2", default-features = false, features = ["arrow", "snap"] }
