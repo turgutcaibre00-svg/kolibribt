@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.12
+- Remove numba from default import/runtime path: `_lazy_numba.njit` shim uses
+  real numba only when `KOLIBRIBT_BACKEND=numba`; default Rust backend never
+  imports numba. `import kolibribt` RSS measured 93 MB -> 36 MB (~57 MB saved
+  per Python worker); numba moved to optional extra `[numba]`.
+- Late NumPy-only Python fallback functions remain plain Python if invoked.
+- Binary/streaming IO replacement for JSON reader remains next step.
+
 ## 0.11.11
 - RAM: IO table conversion pops raw JSON columns as it converts them (avoids
   retaining all Python lists + final arrays simultaneously); Stage2 signal cache

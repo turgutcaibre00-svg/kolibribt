@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 import numpy as np
-from numba import njit
+from ._lazy_numba import njit
 
 from .strategy import Result
 from . import _rust

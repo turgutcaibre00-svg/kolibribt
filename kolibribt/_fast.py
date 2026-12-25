@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable, Sequence
 
 import numpy as np
-from numba import njit
+from ._lazy_numba import njit
 
 __all__ = [
     "scan_gt",

@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-from numba import njit
+from ._lazy_numba import njit
 
 from . import _rust
 

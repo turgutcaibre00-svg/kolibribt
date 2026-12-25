@@ -38,7 +38,7 @@ import math
 from typing import Any, Iterable
 
 import numpy as np
-from numba import njit
+from ._lazy_numba import njit
 
 from . import _rust
 

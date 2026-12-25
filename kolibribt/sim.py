@@ -29,7 +29,7 @@ from __future__ import annotations
 from typing import Iterable
 
 import numpy as np
-from numba import njit
+from ._lazy_numba import njit
 
 __all__ = [
     "prepare_signals",

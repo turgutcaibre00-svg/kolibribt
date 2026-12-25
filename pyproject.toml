@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kolibribt"
-version = "0.11.11"
+version = "0.11.12"
 description = "Pure-Rust native core for bar, tick, L2 orderflow and options backtesting with ultra-fast parameter sweeps and Python bindings"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -36,10 +36,11 @@ classifiers = [
     "Topic :: Office/Business :: Financial :: Investment",
     "Topic :: Scientific/Engineering",
 ]
-dependencies = ["numpy>=1.26", "numba>=0.59"]
+dependencies = ["numpy>=1.26"]
 
 [project.optional-dependencies]
 pandas = ["pandas>=2.0"]
+numba = ["numba>=0.59"]
 plot = ["matplotlib>=3.8", "pandas>=2.0"]
 
 [project.urls]
