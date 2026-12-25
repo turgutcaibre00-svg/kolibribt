@@ -125,7 +125,7 @@ def _filter_lt_nb(a, prev, thr, out):
     return k
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline='always')
 def _lower_bound_nb(arr, n, j):
     """First index i in [0, n) with ``arr[i] >= j`` (or n)."""
     lo = 0
@@ -187,7 +187,7 @@ def _prepare_signals_nb(le, lx, se, sx):
 # --------------------------------------------------------------------------- #
 # Bitset signals (uint64 words, bit i = bar i, little bit order)
 # --------------------------------------------------------------------------- #
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline='always')
 def _ctz64(x):
     n = 0
     if (x & np.uint64(0xFFFFFFFF)) == np.uint64(0):
@@ -210,7 +210,7 @@ def _ctz64(x):
     return n
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline='always')
 def _next_set_bit(bits, n, start):
     """Smallest bar index >= start whose bit is set (or n)."""
     if start >= n:
@@ -325,7 +325,7 @@ def prepare_blocks(high, low, block_size: int = BLOCK_SIZE) -> tuple[np.ndarray,
 # --------------------------------------------------------------------------- #
 # Fast kernel: event jumps + in-kernel drawdown
 # --------------------------------------------------------------------------- #
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline='always')
 def _next_barrier_nb(high_a, low_a, hi_max, lo_min, block_size, j, limit, pos, stop, tp):
     """First bar in [j, limit] whose high/low triggers stop or take-profit.
 
@@ -744,6 +744,7 @@ def simulate_fast_bits_nb(
     cash = float(init_cash)
     last_eq = float(init_cash)
     day_k = 0
+    next_de = day_end[0] if nd > 0 else n
 
     i = 0
     xl_c = -1
@@ -773,9 +774,10 @@ def simulate_fast_bits_nb(
         if g >= n:
             break
 
-        while day_k < nd and day_end[day_k] < g:
+        while next_de < g:
             day_eq[day_k] = last_eq
             day_k += 1
+            next_de = day_end[day_k] if day_k < nd else n
 
         # ---- entry fill at bar g open ----
         oj = open_a[g]
@@ -808,9 +810,10 @@ def simulate_fast_bits_nb(
                 pnls[nt] = p
                 nt += 1
                 last_eq = cash
-                if day_k < nd and day_end[day_k] == j:
+                if j == next_de:
                     day_eq[day_k] = last_eq
                     day_k += 1
+                    next_de = day_end[day_k] if day_k < nd else n
                 pos = 0
                 i = j
                 break
@@ -869,13 +872,14 @@ def simulate_fast_bits_nb(
                             max_dur = dur
                         last_sample_eq = cash + contracts * (entry - cj) - entry_fee
                         had_sample = True
-                if day_k < nd and day_end[day_k] == j:
+                if j == next_de:
                     if pos > 0:
                         last_eq = cash + contracts * (cj - entry) - entry_fee
                     else:
                         last_eq = cash + contracts * (entry - cj) - entry_fee
                     day_eq[day_k] = last_eq
                     day_k += 1
+                    next_de = day_end[day_k] if day_k < nd else n
                 j += 1
 
             if j >= n:
@@ -936,9 +940,10 @@ def simulate_fast_bits_nb(
                         max_dd_pct = -dd * 100.0
                 last_sample_eq = cash
                 had_sample = True
-                if day_k < nd and day_end[day_k] == j:
+                if j == next_de:
                     day_eq[day_k] = last_eq
                     day_k += 1
+                    next_de = day_end[day_k] if day_k < nd else n
                 if j == g:
                     i = j
                 else:
@@ -981,13 +986,14 @@ def simulate_fast_bits_nb(
                         max_dur = dur
                     last_sample_eq = cash + contracts * (entry - cj) - entry_fee
                     had_sample = True
-            if day_k < nd and day_end[day_k] == j:
+            if j == next_de:
                 if pos > 0:
                     last_eq = cash + contracts * (cj - entry) - entry_fee
                 else:
                     last_eq = cash + contracts * (entry - cj) - entry_fee
                 day_eq[day_k] = last_eq
                 day_k += 1
+                next_de = day_end[day_k] if day_k < nd else n
             exit_pending = True
             j += 1
             if j >= n:
@@ -1152,11 +1158,14 @@ def to_bits(mask: np.ndarray) -> np.ndarray:
     m = np.ascontiguousarray(np.asarray(mask, dtype=np.bool_).reshape(-1))
     n = m.shape[0]
     n_bytes = (n + 7) // 8
-    packed = np.packbits(m, bitorder="little")
     n_words = (n_bytes + 7) // 8
-    out = np.zeros(n_words * 64, dtype=np.uint8)
-    out[:n_bytes] = packed
-    return out.view(np.uint64).copy()
+    packed = np.packbits(m, bitorder="little")
+    need = n_words * 8
+    if packed.shape[0] != need:
+        out = np.zeros(need, dtype=np.uint8)
+        out[:n_bytes] = packed
+        packed = out
+    return packed.view(np.uint64)
 
 
 def bits_from_indices(idx: np.ndarray, n: int) -> np.ndarray:
@@ -1334,7 +1343,7 @@ def sweep_thresholds(
     slip_frac: float = 0.0,
     init_cash: float = 100_000.0,
     workers: int | None = None,
-    chunk_size: int = 32,
+    chunk_size: int = 16,
 ) -> list[dict]:
     """Parallel ``feature > thr / feature < -thr`` sweep over ``thresholds``.
 
