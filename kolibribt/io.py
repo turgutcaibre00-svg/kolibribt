@@ -80,14 +80,14 @@ def to_frame(data: Any) -> dict[str, np.ndarray]:
 
 
 def _use_rust_io() -> bool:
-    return _rust.backend() == "rust" and _rust.io_csv_available()
+    return _rust.backend() == "rust" and _rust.io_bin_available()
 
 
 def _read_table(path: str | Path, *, format: str | None = None, columns: Iterable[str] | None = None) -> dict[str, Any]:
     p = Path(path)
     fmt = (format or p.suffix.lstrip(".")).lower()
-    if fmt == "csv" and _use_rust_io():
-        raw = json.loads(_rust.io_csv_to_json(str(p)))
+    if fmt in ("csv", "parquet", "pq", "arrow", "feather", "ipc") and _use_rust_io():
+        raw = _rust.io_table_to_arrays(str(p), fmt)
         if columns is not None:
             want = set(dict.fromkeys(list(columns)))
             raw = {k: v for k, v in raw.items() if k in want}
@@ -95,25 +95,9 @@ def _read_table(path: str | Path, *, format: str | None = None, columns: Iterabl
         for k in list(raw.keys()):
             v = raw.pop(k)
             if str(k).lower() in _TS_NAMES:
-                out["ts_event"] = np.asarray([0 if x is None else x for x in v], dtype=np.int64)
+                out["ts_event"] = np.asarray(v, dtype=np.int64)
             else:
-                out[str(k)] = np.asarray([np.nan if x is None else x for x in v], dtype=np.float64)
-            del v
-        return out
-    if fmt in ("parquet", "pq", "arrow", "feather", "ipc") and _rust.backend() == "rust" and _rust.io_parquet_available():
-        fmt2 = "parquet" if fmt in ("parquet", "pq") else "feather"
-        raw = json.loads(_rust.io_table_to_json(str(p), fmt2))
-        if columns is not None:
-            want = set(dict.fromkeys(list(columns)))
-            raw = {k: v for k, v in raw.items() if k in want}
-        out = {}
-        for k in list(raw.keys()):
-            v = raw.pop(k)
-            if str(k).lower() in _TS_NAMES:
-                out["ts_event"] = np.asarray([0 if x is None else x for x in v], dtype=np.int64)
-            else:
-                out[str(k)] = np.asarray([np.nan if x is None else x for x in v], dtype=np.float64)
-            del v
+                out[str(k)] = np.asarray(v, dtype=np.float64)
         return out
     try:
         import pandas as pd

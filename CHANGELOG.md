@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.13
+- Binary IO format (`io_bin.rs`): header JSON (tiny) + raw contiguous f64/i64
+  column bytes; CSV / Parquet / Feather Rust readers now return binary tables
+  via C ABI instead of huge JSON strings. Python `_rust.io_table_to_arrays`
+  parses only the tiny header, copies column views directly into numpy arrays,
+  then frees the Rust buffer. Eliminates large JSON parse/list memory spikes.
+- Existing CSV/Parquet/Feather parity tests pass through the binary path.
+
 ## 0.11.12
 - Remove numba from default import/runtime path: `_lazy_numba.njit` shim uses
   real numba only when `KOLIBRIBT_BACKEND=numba`; default Rust backend never

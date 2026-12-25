@@ -11,6 +11,7 @@ pub mod metrics;
 pub mod validation;
 pub mod io_csv;
 pub mod io_parquet;
+pub mod io_bin;
 pub mod strategy;
 
 #[inline(always)]

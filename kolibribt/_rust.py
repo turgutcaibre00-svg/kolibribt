@@ -212,7 +212,7 @@ def _configure(lib: ctypes.CDLL) -> None:
 
 def io_parquet_available() -> bool:
     lib = load_library()
-    return lib is not None and hasattr(lib, "kbt_io_parquet_to_json")
+    return lib is not None and hasattr(lib, "kbt_io_parquet_to_bin")
 
 
 def io_table_to_json(path: str, fmt: str) -> str:
@@ -367,7 +367,7 @@ def strategy_run(
 
 def io_csv_available() -> bool:
     lib = load_library()
-    return lib is not None and hasattr(lib, "kbt_io_csv_to_json")
+    return lib is not None and hasattr(lib, "kbt_io_csv_to_bin")
 
 
 def io_csv_to_json(path: str) -> str:
@@ -1409,3 +1409,52 @@ def ind_cross(a, b, above):
     fn = lib.kbt_ind_cross_above if above else lib.kbt_ind_cross_below
     fn(aa.ctypes.data, bb.ctypes.data, n, out.ctypes.data)
     return out.astype(np.bool_)
+
+
+def io_bin_available() -> bool:
+    lib = load_library()
+    return lib is not None and hasattr(lib, "kbt_io_csv_to_bin")
+
+
+_FMT_FN = {"csv": "kbt_io_csv_to_bin", "parquet": "kbt_io_parquet_to_bin",
+           "pq": "kbt_io_parquet_to_bin", "feather": "kbt_io_feather_to_bin",
+           "arrow": "kbt_io_feather_to_bin", "ipc": "kbt_io_feather_to_bin"}
+
+
+def io_table_to_arrays(path: str, fmt: str):
+    import json
+    lib = load_library()
+    fn_name = _FMT_FN.get(fmt)
+    if lib is None or fn_name is None or not hasattr(lib, fn_name):
+        raise RuntimeError(f"Rust binary {fmt} IO unavailable")
+    if not getattr(lib, "_kbt_bin_cfg", False):
+        fn_args = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t)]
+        for n in set(_FMT_FN.values()):
+            if hasattr(lib, n):
+                getattr(lib, n).argtypes = fn_args
+                getattr(lib, n).restype = ctypes.c_int
+        lib.kbt_io_free_bin.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        lib.kbt_io_free_bin.restype = None
+        lib._kbt_bin_cfg = True
+    fn = getattr(lib, fn_name)
+    ptr = ctypes.c_void_p(0); length = ctypes.c_size_t(0)
+    rc = fn(str(path).encode("utf-8"), ctypes.byref(ptr), ctypes.byref(length))
+    if rc != 0 or not ptr.value:
+        raise ValueError(f"Rust binary {fmt} read failed (code {rc})")
+    try:
+        base = int(ptr.value)
+        hlen = int.from_bytes(ctypes.string_at(base, 4), "little")
+        header = json.loads(ctypes.string_at(base + 4, hlen).decode("utf-8"))
+        data0 = base + 4 + hlen
+        out = {}
+        for col in header["cols"]:
+            n = int(col["n"]); off = data0 + int(col["off"])
+            if col["type"] == "i64":
+                arr = np.ctypeslib.as_array(ctypes.cast(ctypes.c_void_p(off), ctypes.POINTER(ctypes.c_int64)), shape=(n,)).copy()
+                out[col["name"]] = arr.astype(np.int64, copy=False)
+            else:
+                arr = np.ctypeslib.as_array(ctypes.cast(ctypes.c_void_p(off), ctypes.POINTER(ctypes.c_double)), shape=(n,)).copy()
+                out[col["name"]] = arr.astype(np.float64, copy=False)
+        return out
+    finally:
+        lib.kbt_io_free_bin(ptr, length)
