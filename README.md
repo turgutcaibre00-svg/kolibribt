@@ -1,6 +1,6 @@
 # KolibriBT
 
-**A tiny, event-sparse, numba/Rust backtesting engine for bars, tick/L2
+**A tiny, event-sparse, pure-Rust backtesting engine for bars, tick/L2
 orderflow and options.** Built to sweep **10,000 parameter sets over 4,000,000
 one-second bars in seconds** — on a dual-core laptop.
 
@@ -17,20 +17,14 @@ KolibriBT keeps only what a bar-by-bar TP/SL strategy needs and exploits the
 structure of the problem:
 
 * **Sparse signal scans** — signals are sorted bar-index lists (`scan_gt`,
-  `scan_lt`, `scan_symmetric`, `prepare_signals_fast`), generated in a single
-  fused numba pass with no boolean temp arrays. `float32` features halve the
-  memory traffic.
-* **Bitset signals + chunked vectorised scans** — `sweep_thresholds` groups
-  thresholds into chunks, reads cache-sized feature blocks once per chunk and
-  compares against every threshold with threshold-major numpy broadcasting,
-  packing results to `uint64` bitsets (`bitsets_symmetric`, `to_bits`), which
-  the kernel consumes via word-level bit scans (`simulate_fast_bits_nb`). No
-  dense index lists and no per-bar order-keeping scan are needed. For grids of
-  >= 4 thresholds the sweep precomputes exact rank buckets once with
-  `searchsorted` (`_threshold_buckets`) so every threshold's bitsets come from
-  integer bucket comparisons, and the bitset kernel caches each direction's
-  next exit-signal bit across trades (j is monotonic). Both are exact by
-  construction and covered by parity tests.
+  `scan_lt`, `scan_symmetric`, `prepare_signals_fast`) built with vectorised
+  NumPy/Rust kernels and no dense order bookkeeping. `float32` features halve
+  the memory traffic.
+* **Bitset signals + Rust batch sweeps** — `sweep_thresholds` delegates to the
+  native Rust thread pool, which scans each threshold, packs `uint64` bitsets
+  (`to_bits`, `bitsets_symmetric`) and consumes them with word-level bit scans
+  (`simulate_fast_bits`). No per-config Python loop or dense order-keeping scan
+  is needed.
 * **Event-sparse in-market loop** — while flat the engine jumps straight to the
   next entry signal; while in a position it jumps between *events* (a barrier
   touched or an exit signal) using per-block high/low summaries
@@ -38,12 +32,11 @@ structure of the problem:
 * **In-kernel drawdown** — max drawdown and its duration are computed inside
   the kernel from the exact in-market equity path; no per-bar equity arrays are
   allocated or copied. Division is only evaluated on new troughs.
-* **Parallel sweeps** — one `@njit(nogil=True)` call per config and Python
-  threads across configs (`sweep_thresholds(..., workers=N)`), no processes, no
-  pickling.
-* **Parity first** — every optimisation is checked against the reference
-  simulator: daily equity, trade PnLs, trade count, max drawdown and drawdown
-  duration match exactly (200/200 random scenarios, 4 stop/target settings).
+* **Parallel sweeps** — Rust thread pool across configs
+  (`sweep_thresholds(..., workers=N)`), no processes, no pickling.
+* **Parity first** — every optimisation is checked against the pure-Python
+  reference simulator: daily equity, trade PnLs, trade count, max drawdown and
+  drawdown duration match exactly.
 
 ## Semantics (Nautilus-like, identical to the vectorbt reference)
 
@@ -103,19 +96,18 @@ results = kbt.sweep_thresholds(
 ```
 
 Low-level primitives are exported too: `scan_gt`, `scan_lt`, `scan_symmetric`,
-`prepare_signals_fast`, `prepare_blocks`, `simulate_fast_nb`,
-`simulate_fast_bits_nb`, `to_bits`, `bits_from_indices`, `bitsets_symmetric`,
-`run_threshold_nb`. For `float32` features the threshold is rounded to
-`float32` before comparison so the result is exactly reproducible against the
-reference with the same rounded threshold value. The reference implementation (`simulate`,
-`simulate_sparse_nb`, which records the in-market equity path) remains
-available for parity tests.
+`prepare_signals_fast`, `prepare_blocks`, `simulate_fast_bits`,
+`to_bits`, `bits_from_indices`, `bitsets_symmetric`, `run_threshold`. For
+`float32` features the threshold is rounded to `float32` before comparison so
+the result is reproducible with the same rounded threshold value. The pure
+Python reference implementation (`simulate`, `simulate_sparse`, which records
+the in-market equity path) remains available for parity tests.
 
 ## Benchmark
 
 1 symbol, 4,000,000 one-second bars (70 trading days), AR(1) feature, 1,000
 parameter combinations spanning `thr` 1.5..3.5 (avg ~270 trades/config),
-Intel i7-5500U (2 cores / 4 threads), Linux, Python 3.13, numba 0.68:
+Intel i7-5500U (2 cores / 4 threads), Linux, Python 3.13, Rust core:
 
 | workload | workers=1 | workers=4 |
 |---|---|---|
@@ -154,7 +146,7 @@ import kolibribt as kbt
 
 strategy = (
     kbt.Strategy.create("microprice")
-    .long_entry("microprice_dev > thr")          # rule DSL -> numba
+    .long_entry("microprice_dev > thr")          # rule DSL -> Rust
     .short_entry("microprice_dev < -thr")
     .long_exit("microprice_dev < 0.0")
     .short_exit("microprice_dev > 0.0")
@@ -213,11 +205,11 @@ Additional 0.4 features:
 
 What is included:
 
-- **Rule DSL (`kolibribt.rules`)** — safe AST validation + numba compilation;
+- **Rule DSL (`kolibribt.rules`)** — safe AST validation + Rust evaluation;
   comparisons, boolean ops, arithmetic, `if/else`, and indicators/rolling
   functions (`rolling_mean/std/min/max`, `ema`, `rsi`, `atr`, `vwap`, `zscore`,
   `bb_upper/lower`, `cross_above/below`, `shift`, `diff`, ...).
-- **Indicators (`kolibribt.indicators`)** — numba implementations of the above
+- **Indicators (`kolibribt.indicators`)** — native Rust implementations of the above
   plus `sma`, `wma`, `true_range`, `bollinger_bands`.
 - **Strategy API (`kolibribt.strategy`)** — fluent builder, `Result`/`SweepResult`/
   `WalkForwardResult`, `from_signals`, parallel `sweep` over parameter grids,
@@ -242,13 +234,13 @@ Documentation site: https://turgutcaibre00-svg.github.io/kolibribt/
 
 **Fast sweep template:** when `sweep` is called with `long_entry = "<col> > p"`,
 `short_entry = "<col> < -p"`, param-independent exits and no advanced features,
-the sweep is routed through the batch threshold engine (numba/Rust), avoiding
+the sweep is routed through the batch threshold engine (Rust), avoiding
 per-config rule evaluation (~4 ms/config vs ~10-15 ms/config).
 
 ## Tick, L2 orderflow and options (0.10)
 
-KolibriBT now also handles tick/quote data, L2 depth snapshots and multi-leg
-options, with Numba kernels and the same `Result` API (`stats()`, `trades()`,
+KolibriBT handles tick/quote data, L2 depth snapshots and multi-leg options,
+with native Rust kernels and the same `Result` API (`stats()`, `trades()`,
 `equity()`, `export()`).
 
 ```python
@@ -289,7 +281,7 @@ Data helpers: `ticks_from_dataframe`, `l2_from_dataframe`, `load_ticks`,
 See `docs/tick_l2.md`, `docs/options.md`, `examples/06_ticks_l2.py` and
 `examples/07_options.py`.
 
-Measured locally (Debian, Python 3.13, numba 0.68, deterministic synthetic data):
+Measured locally (Debian, Python 3.13, native Rust core, deterministic synthetic data):
 
 | benchmark | result |
 |---|---|
@@ -312,30 +304,26 @@ feature scans and a Rust-side parallel batch threshold sweep.
 
 ```bash
 bash rust/build.sh          # cargo build --release, copies lib into kolibribt/_native/
-KOLIBRIBT_BACKEND=auto      # auto | rust | numba  (auto uses rust if the lib exists)
-python benchmarks/bench_rust_vs_numba.py 10000
+KOLIBRIBT_BACKEND=auto      # auto | rust  (Rust core is required)
+python benchmarks/bench_sweep.py 200 4
 ```
 
 Measured on i7-5500U (2c/4t), 10,000 thresholds x 4,000,000 1s bars, 4 workers:
 
 | backend | time | ms/config |
 |---|---|---|
-| numba | 22.3 s | 2.23 |
-| **Rust (AVX2 + Rust thread pool)** | **14.0 s** | **1.40** (~1.6x faster) |
+| **Rust (AVX2 + Rust thread pool)** | **14.0 s** | **1.40** |
 | Rust, 1 thread | 28.5 s | 2.85 |
 
 The advanced kernel (trade log, trailing/breakeven, time exit, sizing modes,
-limit/stop entries, partial take-profit) is ported to Rust as well and selected
-automatically by `Strategy.run`. Exact parity with the numba kernels is covered by `tests/test_rust.py`
-(bit-exact scan, day_eq, PnLs, drawdown and sweep results; also Strategy fast
-path with the Rust backend).
+limit/stop entries, partial take-profit) is implemented in Rust as well and
+selected automatically by `Strategy.run`.
 
-**0.11 — every hot engine is also Rust:** `rust/src/tick.rs` implements the
-tick/L2 orderflow features and depth-sweep backtester; `rust/src/options.rs`
-implements cancellation-safe Black-Scholes price/greeks, bracketed Newton IV,
-and the multi-leg options backtester. The Python API dispatches to the native
-core automatically (`KOLIBRIBT_BACKEND=auto`); Numba is retained only as an
-optional fallback (`KOLIBRIBT_BACKEND=numba`). Parity is checked by
+**0.13 — Rust-only core:** `rust/src/tick.rs` implements tick/L2 orderflow
+features and the depth-sweep backtester; `rust/src/options.rs` implements
+Black-Scholes price/greeks, bracketed Newton IV and the multi-leg options
+backtester. The legacy Python/JIT backend and dependency were removed in 0.13;
+`cargo build`/`bash rust/build.sh` is required. Tests and parity checks live in
 `tests/test_rust_tick_options_parity.py` plus `cargo test --release`.
 
 A standalone pure-Rust binary is included:
@@ -348,20 +336,18 @@ cargo build --release --manifest-path rust/Cargo.toml --bin kolibri_rs
 ```
 
 The Python-API Rust path measured locally: options backtest **~53 ms** per
-100k bars × 4-leg (Numba ~244 ms, ~4.6× faster); tick/L2 kernels remain within
-~1.2× of Numba. Migration triage used `rust-anything analyze` (v6.4.0); see
-`docs/rust-core.md` for architecture, parity gates and the 0.11 benchmark
-matrix.
+100k bars × 4-leg, and tick/L2 kernels run through the same native core. See
+`docs/rust-core.md` for architecture and the native benchmark matrix.
 
 ## Status
 
 - [x] reference simulator + parity (daily equity, PnLs, drawdown, duration)
-- [x] fused numba sparse signal scans (float32/float64)
+- [x] native Rust sparse signal scans (float32/float64)
 - [x] block-summary barrier jumps + in-kernel drawdown
 - [x] parallel threshold sweep (`workers`)
 - [x] bitset signals + chunked vectorised threshold scans
 - [x] orderflow Stage 1 integration (replaces vectorbt)
-- [x] rule DSL -> numba (arbitrary element-wise rules + indicators)
+- [x] rule DSL -> Rust (arbitrary element-wise rules + indicators)
 - [x] Strategy / Result / SweepResult fluent API, from_signals
 - [x] metrics, Monte Carlo, Deflated Sharpe, PBO (CSCV), walk-forward
 - [x] indicator library, CSV/Parquet loaders, trading-day inference

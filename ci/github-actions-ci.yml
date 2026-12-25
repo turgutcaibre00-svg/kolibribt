@@ -14,14 +14,20 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install
+      - name: Build native Rust core
+        shell: bash
+        run: bash rust/build.sh
+      - name: Install Python package
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[pandas]" pytest
-      - name: Tests
+          python -m pip install -e ".[pandas]" pytest build
+      - name: Rust tests
+        run: cargo test --release --manifest-path rust/Cargo.toml
+      - name: Python tests
         run: python -m pytest tests -q --no-header
-      - name: Parity benchmark (reference simulator)
-        run: python benchmarks/bench_parity.py
+      - name: Build wheel and source distribution
+        run: python -m build

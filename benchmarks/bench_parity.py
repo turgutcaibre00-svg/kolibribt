@@ -1,7 +1,7 @@
 """Parity check: KolibriBT fast path vs the dense reference simulator.
 
 Checks:
-* ``simulate_fast`` / ``sweep_thresholds`` vs ``simulate_sparse_nb``:
+* ``simulate_fast`` / ``sweep_thresholds`` vs ``simulate_sparse``:
   daily equity, trade PnLs, trade count, and in-kernel max drawdown / duration
   vs the reference metric computed from the recorded in-market equity path.
 """

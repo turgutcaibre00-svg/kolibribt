@@ -26,7 +26,7 @@ def _signals_from_feature(f: np.ndarray, thr: float = 0.8) -> tuple[np.ndarray, 
 
 def bench_ticks(n: int) -> dict[str, float]:
     rng = np.random.default_rng(42)
-    # warm numba
+    # warm up native kernels
     b0 = np.full(64, 100.0); a0 = np.full(64, 100.25)
     s0 = np.zeros(64, bool); s0[5] = True
     kbt.simulate_ticks(b0, a0, s0, ~s0, np.zeros(64, bool), np.zeros(64, bool), tick_size=0.25)
@@ -81,7 +81,7 @@ def bench_ticks(n: int) -> dict[str, float]:
 
 def bench_l2(n: int, levels: int) -> dict[str, float]:
     rng = np.random.default_rng(7)
-    # warm numba with small arrays
+    # warm up native kernels with small arrays
     wb = np.tile(np.arange(10, dtype=float)[::-1], (32, 1)) + 100.0
     wa = wb[:, ::-1] + 0.25
     ws = np.ones((32, 10), dtype=float) * 5.0

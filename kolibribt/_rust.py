@@ -1,7 +1,7 @@
 """Optional native Rust backend (ctypes C ABI, no pyo3 dependency).
 
-Build with ``bash rust/build.sh``. The backend is selected automatically when
-the shared library is found (env ``KOLIBRIBT_BACKEND=rust|numba|auto``).
+Build with ``bash rust/build.sh``. The Rust core is the only supported
+backend (``KOLIBRIBT_BACKEND=rust`` or ``auto``).
 """
 from __future__ import annotations
 
@@ -663,21 +663,18 @@ def available() -> bool:
 
 
 def backend() -> str:
-    if _BACKEND == "numba":
-        return "numba"
-    if _BACKEND in ("rust", "auto") and available():
-        return "rust"
-    if _BACKEND == "rust":
+    if not available():
         raise RuntimeError(
-            "Rust backend requested but library not found; build with `bash rust/build.sh`"
+            "Rust core library not found; build with `bash rust/build.sh` "
+            "(legacy Python backend has been removed)"
         )
-    return "numba"
+    return "rust"
 
 
 def set_backend(name: str) -> None:
     global _BACKEND
-    if name not in ("auto", "rust", "numba"):
-        raise ValueError("backend must be 'auto', 'rust' or 'numba'")
+    if name not in ("auto", "rust"):
+        raise ValueError("backend must be 'auto' or 'rust' (legacy Python backend has been removed)")
     _BACKEND = name
 
 

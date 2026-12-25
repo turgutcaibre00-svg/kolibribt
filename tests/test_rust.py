@@ -1,3 +1,4 @@
+"""Native Rust core tests (the only supported backend)."""
 from __future__ import annotations
 
 import sys
@@ -28,7 +29,16 @@ def _data(n=3000, seed=7):
     return open_, high, low, close, dev, de
 
 
-def test_rust_scan_matches_numba():
+def test_only_rust_backend_is_supported():
+    assert _rust.backend() == "rust"
+    _rust.set_backend("rust")
+    _rust.set_backend("auto")
+    assert _rust.backend() == "rust"
+    with pytest.raises(ValueError):
+        _rust.set_backend("legacy")
+
+
+def test_scan_symmetric_matches_indices():
     _, _, _, _, f, _ = _data()
     for t in (0.3, 0.8, -0.2):
         thr = float(np.float32(t))
@@ -40,9 +50,13 @@ def test_rust_scan_matches_numba():
         np.testing.assert_array_equal(
             np.flatnonzero(np.unpackbits(s_bits.view(np.uint8), bitorder="little")[: len(f)]), s_idx
         )
+        exp_l = np.flatnonzero((f > np.float32(thr)) & ~(f < np.float32(-thr)))
+        exp_s = np.flatnonzero((f < np.float32(-thr)) & ~(f > np.float32(thr)))
+        np.testing.assert_array_equal(l_idx, exp_l)
+        np.testing.assert_array_equal(s_idx, exp_s)
 
 
-def test_rust_simulate_and_sweep_match_numba():
+def test_sweep_matches_single_simulate_fast():
     o, h, l, c, f, de = _data()
     lx = kbt.scan_lt(f, 0.0)
     xs = kbt.scan_gt(f, 0.0)
@@ -51,24 +65,23 @@ def test_rust_simulate_and_sweep_match_numba():
     kw = dict(exit_long_bars=lx, exit_short_bars=xs, open_=o, high=h, low=l, close=c,
               day_end=de, blocks=blocks, contracts=1, sl_stop=0.0005, tp_stop=0.001,
               fees_frac=0.00002, slip_frac=0.00001, init_cash=100000.0, workers=2)
-    _rust.set_backend("rust")
-    try:
-        res_rust = kbt.sweep_thresholds(f, thrs, **kw)
-    finally:
-        _rust.set_backend("numba")
-    try:
-        res_numba = kbt.sweep_thresholds(f, thrs, **kw)
-    finally:
-        _rust.set_backend("auto")
-    for a, b in zip(res_rust, res_numba):
-        assert a["n_trades"] == b["n_trades"]
-        np.testing.assert_allclose(a["day_eq"], b["day_eq"], atol=1e-12)
-        np.testing.assert_allclose(a["pnls"], b["pnls"], atol=1e-12)
-        assert abs(a["max_drawdown_pct"] - b["max_drawdown_pct"]) < 1e-12
-        assert a["max_drawdown_duration_bars"] == b["max_drawdown_duration_bars"]
+    sweep = kbt.sweep_thresholds(f, thrs, **kw)
+    for thr, res in zip(thrs, sweep):
+        lb, sb = kbt.scan_symmetric(f, thr)
+        one = kbt.simulate_fast(
+            open_=o, high=h, low=l, close=c, long_bars=lb, short_bars=sb,
+            exit_long_bars=lx, exit_short_bars=xs, day_end=de,
+            contracts=1, sl_stop=0.0005, tp_stop=0.001, fees_frac=0.00002,
+            slip_frac=0.00001, init_cash=100000.0,
+        )
+        assert res["n_trades"] == one["n_trades"]
+        np.testing.assert_allclose(res["day_eq"], one["day_eq"], atol=1e-12)
+        np.testing.assert_allclose(res["pnls"], one["pnls"], atol=1e-12)
+        assert abs(res["max_drawdown_pct"] - one["max_drawdown_pct"]) < 1e-12
+        assert res["max_drawdown_duration_bars"] == one["max_drawdown_duration_bars"]
 
 
-def test_rust_strategy_fast_sweep_parity():
+def test_strategy_fast_sweep_matches_single_run():
     o, h, l, c, f, de = _data()
     data = {"open": o, "high": h, "low": l, "close": c, "dev": f}
     st = (
@@ -80,21 +93,15 @@ def test_rust_strategy_fast_sweep_parity():
         .stop_loss(ticks=20, tick_size=0.25)
         .take_profit(ticks=40, tick_size=0.25)
     )
-    _rust.set_backend("rust")
-    try:
-        a = st.run(data, params={"thr": 0.5}, day_end=de, record_trades=False)
-    finally:
-        _rust.set_backend("numba")
-    try:
-        b = st.run(data, params={"thr": 0.5}, day_end=de, record_trades=False)
-    finally:
-        _rust.set_backend("auto")
+    a = st.run(data, params={"thr": 0.5}, day_end=de, record_trades=False)
+    sw = st.sweep(data, {"thr": [0.3, 0.5]}, day_end=de, workers=1)
+    b = sw.results[1]
     assert a.n_trades == b.n_trades
     np.testing.assert_allclose(a.day_eq, b.day_eq, atol=1e-12)
     np.testing.assert_allclose(a.pnls, b.pnls, atol=1e-12)
 
 
-def test_rust_advanced_matches_numba():
+def test_advanced_kernel_trailing_breakeven_partial_limit():
     o, h, l, c, f, de = _data(4000, 77)
     data = {"open": o, "high": h, "low": l, "close": c, "dev": f}
     st = (
@@ -112,24 +119,11 @@ def test_rust_advanced_matches_numba():
         .fees(frac=0.00002)
         .slippage(frac=0.00001)
     )
-    _rust.set_backend("numba")
-    try:
-        a = st.run(data, day_end=de)
-    finally:
-        _rust.set_backend("rust")
-    try:
-        b = st.run(data, day_end=de)
-    finally:
-        _rust.set_backend("auto")
-    assert a.n_trades == b.n_trades
-    np.testing.assert_allclose(a.day_eq, b.day_eq, atol=1e-12)
-    np.testing.assert_allclose(a.pnls, b.pnls, atol=1e-12)
-    assert abs(a.max_drawdown_pct - b.max_drawdown_pct) < 1e-12
-    assert a.max_drawdown_duration_bars == b.max_drawdown_duration_bars
-    ta, tb = a.trades(), b.trades()
-    for col in ("entry_idx", "exit_idx", "reason", "side"):
-        assert list(ta[col]) == list(tb[col])
-    np.testing.assert_allclose(ta["entry_price"], tb["entry_price"], atol=1e-12)
+    r = st.run(data, day_end=de)
+    assert r.n_trades > 0
+    assert np.isfinite(r.day_eq).all()
+    assert r.max_drawdown_pct >= 0.0
+    assert len(r.trades()) == r.n_trades
 
     st2 = (
         kbt.Strategy.create("partialrust")
@@ -142,56 +136,10 @@ def test_rust_advanced_matches_numba():
         .partial_take_profit(0.5, second_target_fraction=0.006)
         .entry_orders("limit", fraction=-0.002, ttl_bars=3)
     )
-    _rust.set_backend("numba")
-    try:
-        c1 = st2.run(data, day_end=de)
-    finally:
-        _rust.set_backend("rust")
-    try:
-        c2 = st2.run(data, day_end=de)
-    finally:
-        _rust.set_backend("auto")
-    assert c1.n_trades == c2.n_trades > 0
-    np.testing.assert_allclose(c1.pnls, c2.pnls, atol=1e-12)
-    for key in ("entry_idx", "exit_idx", "reason", "side"):
-        np.testing.assert_array_equal(c1.trade_arrays[key], c2.trade_arrays[key])
-    np.testing.assert_allclose(c1.trade_arrays["exit_price"], c2.trade_arrays["exit_price"], atol=1e-12)
-
-
-def test_rust_advanced_fast_branch_no_trail_matches_numba():
-    o, h, l, c, f, de = _data(4000, 91)
-    data = {"open": o, "high": h, "low": l, "close": c, "dev": f}
-    st = (
-        kbt.Strategy.create("advfast")
-        .long_entry("dev > 0.5")
-        .short_entry("dev < -0.5")
-        .long_exit("dev < 0.0")
-        .short_exit("dev > 0.0")
-        .stop_loss(fraction=0.004)
-        .take_profit(fraction=0.003)
-        .exit_after_bars(80)
-        .partial_take_profit(0.5, second_target_fraction=0.006)
-        .entry_orders("limit", fraction=0.00005, ttl_bars=5)
-        .sizing("risk", 0.01)
-        .fees(frac=0.00002)
-        .slippage(frac=0.00001)
-    )
-    _rust.set_backend("numba")
-    try:
-        a = st.run(data, day_end=de)
-    finally:
-        _rust.set_backend("rust")
-    try:
-        b = st.run(data, day_end=de)
-    finally:
-        _rust.set_backend("auto")
-    assert a.n_trades == b.n_trades > 0
-    np.testing.assert_allclose(a.day_eq, b.day_eq, atol=1e-12)
-    np.testing.assert_allclose(a.pnls, b.pnls, atol=1e-12)
-    assert abs(a.max_drawdown_pct - b.max_drawdown_pct) < 1e-12
-    assert a.max_drawdown_duration_bars == b.max_drawdown_duration_bars
-    for key in ("entry_idx", "exit_idx", "reason", "side"):
-        np.testing.assert_array_equal(a.trade_arrays[key], b.trade_arrays[key])
+    r2 = st2.run(data, day_end=de)
+    assert r2.n_trades > 0
+    assert np.isfinite(r2.day_eq).all()
+    assert len(r2.trade_arrays["entry_idx"]) == r2.n_trades
 
 
 def test_strategy_template_sweep_matches_per_config():

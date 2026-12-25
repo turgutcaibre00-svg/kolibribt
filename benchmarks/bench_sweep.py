@@ -25,22 +25,15 @@ def _day_end():
 
 def make_realistic(seed=11):
     """AR(1) feature (1s bars) + random-walk prices; ~1k trades/config."""
-    from numba import njit
-
     rng = np.random.default_rng(seed)
     eps = rng.normal(0, 1, N)
-
-    @njit(cache=True)
-    def _ar(eps, rho, scale):
-        out = np.empty(eps.shape[0])
-        s = 0.0
-        for i in range(eps.shape[0]):
-            s = rho * s + scale * eps[i]
-            out[i] = s
-        return out
-
     rho = 0.9995
-    f = _ar(eps, rho, np.sqrt(1.0 - rho * rho))
+    scale = float(np.sqrt(1.0 - rho * rho))
+    f = np.empty(N, dtype=np.float64)
+    s = 0.0
+    for i in range(N):
+        s = rho * s + scale * eps[i]
+        f[i] = s
     close = 20000 + np.cumsum(rng.normal(0, 0.25, N))
     open_ = close + rng.normal(0, 0.05, N)
     high = np.maximum(open_, close) + np.abs(rng.normal(0, 0.3, N))
@@ -64,7 +57,7 @@ def bench(label, data, thr, n_configs, workers):
     lx = kbt.scan_lt(f, 0.0)
     xs = kbt.scan_gt(f, 0.0)
     blocks = kbt.prepare_blocks(h, l)
-    # warm up numba
+    # warm up the native core
     kbt.sweep_thresholds(
         f, [float(thr[0])], exit_long_bars=lx, exit_short_bars=xs,
         open_=o, high=h, low=l, close=c, day_end=day_end, blocks=blocks,

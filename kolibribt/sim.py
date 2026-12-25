@@ -1,4 +1,4 @@
-"""KolibriBT core: Nautilus-like bar simulation, event-sparse and numba-jitted.
+"""KolibriBT core: pure-Python Nautilus-like bar simulation reference.
 
 Semantics (identical to orderflow's vectorbt order-function reference, see
 ``bar_sim.py``):
@@ -29,11 +29,10 @@ from __future__ import annotations
 from typing import Iterable
 
 import numpy as np
-from ._lazy_numba import njit
 
 __all__ = [
     "prepare_signals",
-    "simulate_sparse_nb",
+    "simulate_sparse",
     "simulate",
 ]
 
@@ -64,8 +63,7 @@ def prepare_signals(
     return long_bars, short_bars, xl_bar, xs_bar
 
 
-@njit(cache=True, nogil=True)
-def simulate_sparse_nb(
+def simulate_sparse(
     open_a,
     high_a,
     low_a,
@@ -347,7 +345,7 @@ def simulate(
     e_long, e_short, xl_bar, xs_bar = prepare_signals(
         long_entry, long_exit, short_entry, short_exit
     )
-    day_eq, im_eq, im_idx, pnls, nt = simulate_sparse_nb(
+    day_eq, im_eq, im_idx, pnls, nt = simulate_sparse(
         open_a,
         high_a,
         low_a,

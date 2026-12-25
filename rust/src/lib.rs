@@ -1,6 +1,6 @@
 //! KolibriBT native core (C ABI, callable via ctypes / any FFI).
 //! Implements the bitset signal scan and the Nautilus-like fast simulator
-//! with the exact same semantics as the numba kernels in `_fast.py`, plus
+//! with the exact same semantics as the legacy Python kernels in `_fast.py`, plus
 //! pure-Rust tick/L2 orderflow and options engines.
 
 pub mod tick;

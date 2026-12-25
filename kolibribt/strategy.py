@@ -987,42 +987,20 @@ class Strategy:
                 }
         else:
             hi, lo, bs = ctx["blocks"]
-            if _rust.backend() == "rust":
-                rr = _rust.simulate_fast_bits(
-                    open_=fr["open"], high=fr["high"], low=fr["low"], close=fr["close"],
-                    long_bits=e_long, short_bits=e_short,
-                    exit_long_bits=bits["long_exit"], exit_short_bits=bits["short_exit"],
-                    day_end=ctx["day_end"], blocks=(hi, lo, bs),
-                    contracts=float(self.contracts), sl_stop=float(sl), tp_stop=float(tp),
-                    fees_frac=float(fee_frac), slip_frac=float(slip_frac),
-                    init_cash=float(self.init_cash),
-                )
-                day_eq_usd = rr["day_eq"]
-                pnls = rr["pnls"]
-                nt = rr["n_trades"]
-                mdd = rr["max_drawdown_pct"]
-                mdur = rr["max_drawdown_duration_bars"]
-            else:
-                day_eq_usd, pnls, nt, mdd, mdur = kbt.simulate_fast_bits_nb(
-                    fr["open"],
-                    fr["high"],
-                    fr["low"],
-                    fr["close"],
-                    e_long,
-                    e_short,
-                    bits["long_exit"],
-                    bits["short_exit"],
-                    ctx["day_end"],
-                    hi,
-                    lo,
-                    bs,
-                    float(self.contracts),
-                    float(sl),
-                    float(tp),
-                    float(fee_frac),
-                    float(slip_frac),
-                    float(self.init_cash),
-                )
+            rr = _rust.simulate_fast_bits(
+                open_=fr["open"], high=fr["high"], low=fr["low"], close=fr["close"],
+                long_bits=e_long, short_bits=e_short,
+                exit_long_bits=bits["long_exit"], exit_short_bits=bits["short_exit"],
+                day_end=ctx["day_end"], blocks=(hi, lo, bs),
+                contracts=float(self.contracts), sl_stop=float(sl), tp_stop=float(tp),
+                fees_frac=float(fee_frac), slip_frac=float(slip_frac),
+                init_cash=float(self.init_cash),
+            )
+            day_eq_usd = rr["day_eq"]
+            pnls = rr["pnls"]
+            nt = rr["n_trades"]
+            mdd = rr["max_drawdown_pct"]
+            mdur = rr["max_drawdown_duration_bars"]
             trade_arrays = None
         return Result(
             name=name or self.name,
@@ -1174,7 +1152,7 @@ class Strategy:
                 self._compile_rule(key, tuple(ctx["columns"].keys()), param_names)
         # Fast batch path for the common threshold template:
         # long_entry: col > p, short_entry: col < -p, param-independent exits,
-        # no advanced features. Equivalent to the per-config path (numba/Rust
+        # no advanced features. Equivalent to the per-config Rust path
         # batch sweep over the same feature with the same semantics).
         tmpl = self._threshold_template(ctx if not multi else None, grid, names, multi)
         if tmpl is not None:
@@ -1520,28 +1498,20 @@ def from_signals(
     sx = kbt.to_bits(np.asarray(short_exit, dtype=np.bool_).reshape(-1))
     blocks = kbt.prepare_blocks(h, l)
     de = np.ascontiguousarray(np.asarray(day_end, dtype=np.int64).reshape(-1))
-    if _rust.backend() == "rust":
-        rr = _rust.simulate_fast_bits(
-            open_=o, high=h, low=l, close=c,
-            long_bits=le & ~se, short_bits=se & ~le,
-            exit_long_bits=lx, exit_short_bits=sx,
-            day_end=de, blocks=blocks,
-            contracts=float(contracts), sl_stop=float(sl_stop or 0.0),
-            tp_stop=float(tp_stop or 0.0), fees_frac=float(fees_frac),
-            slip_frac=float(slip_frac), init_cash=float(init_cash),
-        )
-        day_eq = rr["day_eq"]
-        pnls = rr["pnls"]
-        nt = rr["n_trades"]
-        mdd = rr["max_drawdown_pct"]
-        mdur = rr["max_drawdown_duration_bars"]
-    else:
-        day_eq, pnls, nt, mdd, mdur = kbt.simulate_fast_bits_nb(
-            o, h, l, c, le & ~se, se & ~le, lx, sx, de,
-            blocks[0], blocks[1], blocks[2],
-            float(contracts), float(sl_stop or 0.0), float(tp_stop or 0.0),
-            float(fees_frac), float(slip_frac), float(init_cash),
-        )
+    rr = _rust.simulate_fast_bits(
+        open_=o, high=h, low=l, close=c,
+        long_bits=le & ~se, short_bits=se & ~le,
+        exit_long_bits=lx, exit_short_bits=sx,
+        day_end=de, blocks=blocks,
+        contracts=float(contracts), sl_stop=float(sl_stop or 0.0),
+        tp_stop=float(tp_stop or 0.0), fees_frac=float(fees_frac),
+        slip_frac=float(slip_frac), init_cash=float(init_cash),
+    )
+    day_eq = rr["day_eq"]
+    pnls = rr["pnls"]
+    nt = rr["n_trades"]
+    mdd = rr["max_drawdown_pct"]
+    mdur = rr["max_drawdown_duration_bars"]
     return Result(
         name=name,
         params={},

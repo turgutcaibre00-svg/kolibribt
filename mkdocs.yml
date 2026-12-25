@@ -1,5 +1,5 @@
 site_name: KolibriBT
-site_description: Event-sparse numba/Rust backtesting for bars, tick/L2 orderflow and options
+site_description: Event-sparse pure-Rust backtesting for bars, tick/L2 orderflow and options
 repo_url: https://github.com/turgutcaibre00-svg/kolibribt
 theme:
   name: material

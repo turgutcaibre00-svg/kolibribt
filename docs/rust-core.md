@@ -20,10 +20,9 @@ C ABI shared library (`kolibribt/_native/libkolibribt_core.so|dylib|dll`).
 | `rust/src/options.rs` | Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, multi-leg options backtester |
 | `rust/src/bin/kolibri_rs.rs` | pure-Rust CLI: `bench`, `run <csv> <spec.json>`, `sweep <csv> <spec.json>` |
 
-Python dispatch is controlled by `KOLIBRIBT_BACKEND=auto|rust|numba`
-(default `auto`: Rust if the native library exists, otherwise Numba fallback).
-`KOLIBRIBT_BACKEND=numba` is kept for cross-checking and environments where the
-native library is unavailable.
+The Rust core is the only backend (`KOLIBRIBT_BACKEND=rust` or `auto`). The
+legacy Python/JIT fallback was removed in 0.13; if the native library is missing
+building with `bash rust/build.sh` is required.
 
 ## Build and verify
 
@@ -32,14 +31,15 @@ bash rust/build.sh
 cargo test --release --manifest-path rust/Cargo.toml
 cargo run --release --manifest-path rust/Cargo.toml --bin kolibri_rs -- bench
 python -m pytest tests -q --no-header
-KOLIBRIBT_BACKEND=numba python -m pytest tests -q --no-header
 ```
 
-Parity gates:
+Regression gates:
 
-- `tests/test_rust.py`: bar engines bit-exact against Numba.
-- `tests/test_rust_tick_options_parity.py`: tick/L2 features, quote/L2
-  simulations, BS price/greeks/IV and multi-leg options backtest Rust vs Numba.
+- `tests/test_rust.py`: Rust bar engines, sweep vs single-run parity, advanced
+  kernels and Strategy orchestration.
+- `tests/test_rust_tick_options_parity.py`: tick/L2 features and simulations,
+  indicators, rules, metrics/validation and options against independent NumPy/
+  Black-Scholes checks.
 - Rust unit tests: quote simulation basics, BS known values + put-call parity,
   IV round-trip, options backtest.
 
@@ -53,17 +53,14 @@ against recorded/golden expected values (the same fixture outputs as the Python
 tests) and verified with the parity tests above. `rust-anything analyze` output
 can be reproduced with the command in the repo root.
 
-## 0.11 benchmark snapshot
+## Native benchmark snapshot
 
-Local Debian, Python 3.13, numba 0.68, release Rust:
+Local Debian, Python 3.13, release Rust:
 
-- 100k bars × 4-leg iron condor: Numba 244 ms → Rust Python API 53 ms (~4.6×)
-  → pure Rust 2.0 ms.
-- 1M BS prices: Python API ~0.6 s → pure Rust 109 ms; 100k IV pure Rust 70 ms.
-- 1M tick events: features ~49–65 ms, quote sim ~18–23 ms (Rust/Numba close);
-  200k ×10 L2 sim ~3–5 ms.
+- 100k bars × 4-leg iron condor: Rust Python API ~53 ms, pure Rust 2.0 ms.
+- 1M BS prices: Python API ~0.6 s, pure Rust 109 ms; 100k IV pure Rust 70 ms.
+- 1M tick events: features ~49–65 ms, quote sim ~18–23 ms; 200k ×10 L2 sim
+  ~3–5 ms.
 
-Why tick/L2 gains are modest: Numba already emits native LLVM code for these
-loops. The main Rust wins are removing Python/JIT overhead, unifying all engines
-in one dependency-free core, enabling a standalone binary, and faster options
-loops/parallel deployments.
+All hot paths now share one dependency-free Rust core; legacy JIT/Python fallback
+code was removed in 0.13.

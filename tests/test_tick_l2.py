@@ -220,18 +220,14 @@ def test_io_csv_rust_matches(tmp_path):
     }).to_csv(p, index=False)
     if not (_rust.available() and _rust.io_csv_available()):
         pytest.skip("Rust CSV IO unavailable")
-    old = _rust._BACKEND
-    try:
-        _rust.set_backend("rust")
-        fr = kio.load_csv(p)
-        _rust.set_backend("numba")
-        fn = kio.load_csv(p)
-    finally:
-        _rust.set_backend(old)
-    assert set(fr) == set(fn)
-    for k in fr:
-        np.testing.assert_allclose(fr[k], fn[k], rtol=1e-12, atol=1e-12, equal_nan=True)
-        assert fr[k].dtype == fn[k].dtype
+    out = kio.load_csv(p)
+    assert set(out) == {"ts_event", "open", "high", "low", "close", "feat"}
+    np.testing.assert_allclose(out["open"], [100.0, 100.5])
+    np.testing.assert_allclose(out["high"], [101.0, 101.5])
+    np.testing.assert_allclose(out["low"], [99.5, 100.0])
+    np.testing.assert_allclose(out["close"], [100.5, 101.0])
+    np.testing.assert_allclose(out["feat"], [0.1, 0.2])
+    assert out["ts_event"].dtype == np.int64
 
 
 def test_io_parquet_feather_rust_matches(tmp_path):
@@ -247,15 +243,11 @@ def test_io_parquet_feather_rust_matches(tmp_path):
     for suffix in ("parquet", "feather"):
         p = tmp_path / f"x.{suffix}"
         df.to_parquet(p, index=False) if suffix == "parquet" else df.to_feather(p)
-        old = _rust._BACKEND
-        try:
-            _rust.set_backend("rust")
-            fr = kio.load_parquet(p) if suffix == "parquet" else kio._read_table(p, format="feather")
-            _rust.set_backend("numba")
-            fn = kio.load_parquet(p) if suffix == "parquet" else kio._read_table(p, format="feather")
-        finally:
-            _rust.set_backend(old)
-        assert set(fr) == set(fn)
-        for k in fr:
-            np.testing.assert_allclose(fr[k], fn[k], rtol=1e-12, atol=1e-12, equal_nan=True)
-            assert fr[k].dtype == fn[k].dtype
+        out = kio.load_parquet(p) if suffix == "parquet" else kio._read_table(p, format="feather")
+        assert set(out) == {"ts_event", "open", "high", "low", "close", "feat"}
+        np.testing.assert_allclose(out["open"], [100.0])
+        np.testing.assert_allclose(out["high"], [101.0])
+        np.testing.assert_allclose(out["low"], [99.0])
+        np.testing.assert_allclose(out["close"], [100.5])
+        np.testing.assert_allclose(out["feat"], [0.1])
+        assert out["ts_event"].dtype == np.int64

@@ -1,6 +1,6 @@
 """Options pricing, payoff structures and multi-leg options backtesting.
 
-Pure NumPy + Numba (no SciPy dependency):
+Native Rust pricing/simulation kernels (no SciPy dependency):
 
 * Black-Scholes price and greeks for European calls/puts, with continuous
   dividend yield;
@@ -22,8 +22,6 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 import numpy as np
-from ._lazy_numba import njit
-
 from .strategy import Result
 from . import _rust
 
@@ -57,177 +55,8 @@ _SQRT2PI = math.sqrt(2.0 * math.pi)
 
 
 # --------------------------------------------------------------------------- #
-# Black-Scholes kernels
-# --------------------------------------------------------------------------- #
-@njit(cache=True, nogil=True)
-def _norm_cdf_nb(x):
-    return 0.5 * (1.0 + math.erf(x / _SQRT2))
-
-
-@njit(cache=True, nogil=True)
-def _bs_price_one_nb(S, K, T, r, sigma, q, is_call):
-    if not (math.isfinite(S) and math.isfinite(K) and math.isfinite(T) and math.isfinite(r) and math.isfinite(sigma)):
-        return np.nan
-    if S <= 0.0 or K <= 0.0:
-        return np.nan
-    if T <= 0.0 or sigma <= 0.0:
-        if is_call:
-            return max(S * math.exp(-q * max(T, 0.0)) - K, 0.0) if T <= 0.0 else max(S - K, 0.0)
-        return max(K * math.exp(-r * max(T, 0.0)) - S * math.exp(-q * max(T, 0.0)), 0.0) if T <= 0.0 else max(K - S, 0.0)
-    sqrt_t = math.sqrt(T)
-    d1 = (math.log(S / K) + (r - q + 0.5 * sigma * sigma) * T) / (sigma * sqrt_t)
-    d2 = d1 - sigma * sqrt_t
-    disc_q = math.exp(-q * T)
-    disc_r = math.exp(-r * T)
-    fwd_s = S * disc_q
-    fwd_k = K * disc_r
-    # Compute the out-of-the-money leg first and use put-call parity for the
-    # in-the-money leg. This avoids catastrophic cancellation for deep ITM
-    # options with short maturities where both N(d1) and N(d2) are ~1.
-    if is_call:
-        if fwd_s > fwd_k:
-            put = fwd_k * _norm_cdf_nb(-d2) - fwd_s * _norm_cdf_nb(-d1)
-            return put + fwd_s - fwd_k
-        return fwd_s * _norm_cdf_nb(d1) - fwd_k * _norm_cdf_nb(d2)
-    if fwd_k > fwd_s:
-        call = fwd_s * _norm_cdf_nb(d1) - fwd_k * _norm_cdf_nb(d2)
-        return call - fwd_s + fwd_k
-    return fwd_k * _norm_cdf_nb(-d2) - fwd_s * _norm_cdf_nb(-d1)
-
-
-@njit(cache=True, nogil=True)
-def _bs_price_flat_nb(S, K, T, r, sigma, q, is_call, out):
-    for i in range(S.shape[0]):
-        out[i] = _bs_price_one_nb(S[i], K[i], T[i], r[i], sigma[i], q[i], is_call[i])
-
-
-@njit(cache=True, nogil=True)
-def _bs_greeks_flat_nb(S, K, T, r, sigma, q, is_call, delta, gamma, vega, theta, rho):
-    for i in range(S.shape[0]):
-        s = S[i]
-        k = K[i]
-        t = T[i]
-        rr = r[i]
-        v = sigma[i]
-        qq = q[i]
-        ic = is_call[i]
-        if not (math.isfinite(s) and math.isfinite(k) and math.isfinite(t) and math.isfinite(rr) and math.isfinite(v)):
-            delta[i] = gamma[i] = vega[i] = theta[i] = rho[i] = np.nan
-            continue
-        if s <= 0.0 or k <= 0.0:
-            delta[i] = gamma[i] = vega[i] = theta[i] = rho[i] = np.nan
-            continue
-        if t <= 0.0 or v <= 0.0:
-            if ic:
-                delta[i] = 1.0 if s > k else 0.0
-            else:
-                delta[i] = -1.0 if s < k else 0.0
-            gamma[i] = 0.0
-            vega[i] = 0.0
-            theta[i] = 0.0
-            rho[i] = 0.0
-            continue
-        sqrt_t = math.sqrt(t)
-        d1 = (math.log(s / k) + (rr - qq + 0.5 * v * v) * t) / (v * sqrt_t)
-        d2 = d1 - v * sqrt_t
-        nd1 = _norm_cdf_nb(d1)
-        nd2 = _norm_cdf_nb(d2)
-        pdf = math.exp(-0.5 * d1 * d1) / _SQRT2PI
-        disc_q = math.exp(-qq * t)
-        disc_r = math.exp(-rr * t)
-        if ic:
-            delta[i] = disc_q * nd1
-            theta[i] = (-s * disc_q * pdf * v / (2.0 * sqrt_t) - rr * k * disc_r * nd2 + qq * s * disc_q * nd1)
-            rho[i] = k * t * disc_r * nd2
-        else:
-            delta[i] = disc_q * (nd1 - 1.0)
-            theta[i] = (-s * disc_q * pdf * v / (2.0 * sqrt_t) + rr * k * disc_r * _norm_cdf_nb(-d2) - qq * s * disc_q * _norm_cdf_nb(-d1))
-            rho[i] = -k * t * disc_r * _norm_cdf_nb(-d2)
-        gamma[i] = disc_q * pdf / (s * v * sqrt_t)
-        vega[i] = s * disc_q * pdf * sqrt_t
-
-
-@njit(cache=True, nogil=True)
-def _bs_price_one_scalar_nb(S, K, T, r, sigma, q, is_call):
-    return _bs_price_one_nb(S, K, T, r, sigma, q, is_call)
-
-
-@njit(cache=True, nogil=True)
-def _bs_vega_scalar_nb(S, K, T, r, sigma, q):
-    if not (math.isfinite(S) and math.isfinite(K) and math.isfinite(T) and math.isfinite(r) and math.isfinite(sigma)) or S <= 0.0 or K <= 0.0 or T <= 0.0 or sigma <= 0.0:
-        return 0.0
-    sqrt_t = math.sqrt(T)
-    d1 = (math.log(S / K) + (r - q + 0.5 * sigma * sigma) * T) / (sigma * sqrt_t)
-    return S * math.exp(-q * T) * math.exp(-0.5 * d1 * d1) / _SQRT2PI * sqrt_t
-
-
-@njit(cache=True, nogil=True)
-def _iv_one_nb(price, S, K, T, r, q, is_call):
-    if not (math.isfinite(price) and math.isfinite(S) and math.isfinite(K) and math.isfinite(T) and math.isfinite(r)):
-        return np.nan
-    if price <= 0.0 or S <= 0.0 or K <= 0.0 or T <= 0.0:
-        return np.nan
-    disc_q = math.exp(-q * T)
-    disc_r = math.exp(-r * T)
-    if is_call:
-        intrinsic = max(S * disc_q - K * disc_r, 0.0)
-        upper = S * disc_q
-    else:
-        intrinsic = max(K * disc_r - S * disc_q, 0.0)
-        upper = K * disc_r
-    if price < intrinsic - 1e-9 or price > upper + 1e-9:
-        return np.nan
-    if price <= intrinsic + 1e-12:
-        return 0.0
-    lo = 1e-5
-    hi = 5.0
-    f_hi = _bs_price_one_nb(S, K, T, r, hi, q, is_call)
-    while f_hi < price and hi < 20.0:
-        hi *= 2.0
-        f_hi = _bs_price_one_nb(S, K, T, r, hi, q, is_call)
-    # initial guess (Brenner-Subrahmanyam approximation) then bracket Newton
-    vol = math.sqrt(2.0 * math.pi / T) * price / S
-    if not (math.isfinite(vol) and vol > lo):
-        vol = 0.5 * (lo + hi)
-    if vol >= hi:
-        vol = 0.5 * (lo + hi)
-    tol = 1e-12 * max(price, 1e-12)
-    for _ in range(80):
-        val = _bs_price_one_nb(S, K, T, r, vol, q, is_call)
-        diff = val - price
-        if abs(diff) <= tol:
-            return vol
-        if diff > 0.0:
-            hi = vol
-        else:
-            lo = vol
-        if hi - lo <= 1e-10:
-            break
-        vega = _bs_vega_scalar_nb(S, K, T, r, vol, q)
-        if vega > 1e-12:
-            nxt = vol - diff / vega
-            if lo < nxt < hi:
-                vol = nxt
-            else:
-                vol = 0.5 * (lo + hi)
-        else:
-            vol = 0.5 * (lo + hi)
-    return 0.5 * (lo + hi)
-
-
-@njit(cache=True, nogil=True)
-def _iv_flat_nb(price, S, K, T, r, q, is_call, out):
-    for i in range(price.shape[0]):
-        out[i] = _iv_one_nb(price[i], S[i], K[i], T[i], r[i], q[i], is_call[i])
-
-
-# --------------------------------------------------------------------------- #
 # Wrappers
 # --------------------------------------------------------------------------- #
-def _use_rust() -> bool:
-    return _rust.backend() == "rust" and _rust.tick_opt_available()
-
-
 def _normalize_right_scalar(right: str) -> str:
     if not isinstance(right, str):
         raise ValueError("right must be 'call'/'put' (or 'c'/'p')")
@@ -284,34 +113,17 @@ def _bs_return(out: np.ndarray, shape: tuple[int, ...], scalar: bool):
 def bs_price(spot: Any, strike: Any, t: Any, rate: Any, vol: Any, right: str = "call", dividend: Any = 0.0):
     """Black-Scholes European option price (broadcasts over all inputs)."""
     S, K, T, R, V, Q, is_call, shape, scalar = _broadcast_bs(spot, strike, t, rate, vol, right, dividend)
-    if _use_rust():
-        out = _rust.options_bs_price(S, K, T, R, V, Q, is_call)
-    else:
-        out = np.empty_like(S)
-        _bs_price_flat_nb(S, K, T, R, V, Q, is_call, out)
+    out = _rust.options_bs_price(S, K, T, R, V, Q, is_call)
     return _bs_return(out, shape, scalar)
 
 
 def bs_greeks(spot: Any, strike: Any, t: Any, rate: Any, vol: Any, right: str = "call", dividend: Any = 0.0) -> dict[str, Any]:
     """Greek letters per 1 unit of spot / vol / rate (theta per year)."""
     S, K, T, R, V, Q, is_call, shape, scalar = _broadcast_bs(spot, strike, t, rate, vol, right, dividend)
-    if _use_rust():
-        g = _rust.options_bs_greeks(S, K, T, R, V, Q, is_call)
-        out = {}
-        for name in ("delta", "gamma", "vega", "theta", "rho"):
-            arr = g[name].reshape(shape)
-            out[name] = float(arr) if scalar else arr
-        return out
-    n = S.shape[0]
-    delta = np.empty(n, dtype=np.float64)
-    gamma = np.empty(n, dtype=np.float64)
-    vega = np.empty(n, dtype=np.float64)
-    theta = np.empty(n, dtype=np.float64)
-    rho = np.empty(n, dtype=np.float64)
-    _bs_greeks_flat_nb(S, K, T, R, V, Q, is_call, delta, gamma, vega, theta, rho)
+    g = _rust.options_bs_greeks(S, K, T, R, V, Q, is_call)
     out = {}
-    for name, arr in (("delta", delta), ("gamma", gamma), ("vega", vega), ("theta", theta), ("rho", rho)):
-        arr = arr.reshape(shape)
+    for name in ("delta", "gamma", "vega", "theta", "rho"):
+        arr = g[name].reshape(shape)
         out[name] = float(arr) if scalar else arr
     return out
 
@@ -338,11 +150,7 @@ def implied_volatility(
     scalar = shape == ()
     P, S, K, T, R, Q = (np.ascontiguousarray(a.reshape(-1)) for a in arrays)
     is_call = np.ascontiguousarray(_right_mask(right, shape).reshape(-1))
-    if _use_rust():
-        out = _rust.options_implied_vol(P, S, K, T, R, Q, is_call)
-    else:
-        out = np.empty_like(P)
-        _iv_flat_nb(P, S, K, T, R, Q, is_call, out)
+    out = _rust.options_implied_vol(P, S, K, T, R, Q, is_call)
     return _bs_return(out, shape, scalar)
 
 
@@ -713,194 +521,40 @@ def simulate_options(
     if ts_arr is not None and len(ts_arr) != n:
         raise ValueError("timestamps length must match spot")
 
-    if _use_rust():
-        prem_arr = np.ascontiguousarray(np.stack(prem_list, axis=0))
-        outs = _rust.options_simulate(
-            prem_arr, signs, qty_abs, mults, np.asarray(expiries, dtype=np.int64),
-            ent.astype(np.uint8), ext.astype(np.uint8), de,
-            float(init_cash), float(total_fee_one_side), float(slippage_frac),
-            int(latency_events),
-        )
-        reason_map = {1: "signal", 2: "expiry", 3: "end_of_data"}
-        option_trades: list[dict[str, Any]] = []
-        for j in range(int(outs["n_trades"])):
-            row = {
-                "trade": j + 1,
-                "entry_idx": int(outs["entry_idx"][j]),
-                "exit_idx": int(outs["exit_idx"][j]),
-                "exit_reason": reason_map[int(outs["reason"][j])],
-                "entry_value": round(float(outs["entry_value"][j]), 6),
-                "exit_value": round(float(outs["exit_value"][j]), 6),
-                "fees": round(float(outs["fees"][j]), 6),
-                "pnl": round(float(outs["pnls"][j]), 6),
-            }
-            if ts_arr is not None:
-                row["entry_ts"] = int(ts_arr[row["entry_idx"]])
-                row["exit_ts"] = int(ts_arr[row["exit_idx"]])
-                row["duration_ns"] = int(row["exit_ts"] - row["entry_ts"])
-            option_trades.append(row)
-        pnls = np.array([t["pnl"] for t in option_trades], dtype=np.float64)
-        return OptionResult(
-            name=name,
-            params={"legs": len(legs_n), "contracts": float(contracts)},
-            day_eq=outs["day_eq"],
-            pnls=pnls,
-            n_trades=len(option_trades),
-            max_drawdown_pct=float(outs["max_drawdown_pct"]),
-            max_drawdown_duration_bars=int(outs["max_drawdown_duration_bars"]),
-            init_cash=float(init_cash),
-            day_labels=None,
-            n_bars=n,
-            option_trades=option_trades,
-            timestamps=ts_arr,
-            legs=legs_n,
-        )
-
-    # simulation state
-    closed_pnl = 0.0
-    position = False
-    entry_idx = -1
-    entry_prices_eff: list[float] = []
-    entry_fees = 0.0
-    pending_entry_at = -1
-    pending_exit_at = -1
+    prem_arr = np.ascontiguousarray(np.stack(prem_list, axis=0))
+    outs = _rust.options_simulate(
+        prem_arr, signs, qty_abs, mults, np.asarray(expiries, dtype=np.int64),
+        ent.astype(np.uint8), ext.astype(np.uint8), de,
+        float(init_cash), float(total_fee_one_side), float(slippage_frac),
+        int(latency_events),
+    )
+    reason_map = {1: "signal", 2: "expiry", 3: "end_of_data"}
     option_trades: list[dict[str, Any]] = []
-    day_eq = np.empty(len(de), dtype=np.float64)
-    day_k = 0
-    peak = float(init_cash)
-    peak_i = 0
-    max_dd = 0.0
-    max_dd_dur = 0
-    eq = float(init_cash)
-    de_set = {int(v): idx for idx, v in enumerate(de)}
-
-    def _unrealized(i: int, entry_eff_vals: list[float], fees_in: float) -> float:
-        u = 0.0
-        for k in range(len(legs_n)):
-            raw = float(prem_list[k][i])
-            u += (raw - entry_eff_vals[k]) * signs[k] * qty_abs[k] * mults[k]
-        return u - fees_in
-
-    def _open(i: int) -> None:
-        nonlocal position, entry_idx, entry_prices_eff, entry_fees
-        entry_idx = i
-        entry_prices_eff = [float(entry_eff[k][i]) for k in range(len(legs_n))]
-        entry_fees = total_fee_one_side
-        position = True
-
-    def _close(i: int, reason: str, *, settle: bool = False) -> None:
-        nonlocal position, closed_pnl, entry_idx, entry_prices_eff, entry_fees, peak, peak_i, max_dd, max_dd_dur
-        exit_fee = total_fee_one_side
-        exit_vals: list[float] = []
-        pnl = 0.0
-        net_entry = 0.0
-        net_exit = 0.0
-        for k in range(len(legs_n)):
-            if settle:
-                ex = float(prem_list[k][i])
-            else:
-                ex = float(exit_eff[k][i])
-            exit_vals.append(ex)
-            net_entry += entry_prices_eff[k] * signs[k] * qty_abs[k] * mults[k]
-            net_exit += ex * signs[k] * qty_abs[k] * mults[k]
-            pnl += (ex - entry_prices_eff[k]) * signs[k] * qty_abs[k] * mults[k]
-        pnl -= entry_fees + exit_fee
-        closed_pnl += pnl
+    for j in range(int(outs["n_trades"])):
         row = {
-            "trade": len(option_trades) + 1,
-            "entry_idx": int(entry_idx),
-            "exit_idx": int(i),
-            "exit_reason": reason,
-            "entry_value": round(float(net_entry), 6),
-            "exit_value": round(float(net_exit), 6),
-            "fees": round(float(entry_fees + exit_fee), 6),
-            "pnl": round(float(pnl), 6),
+            "trade": j + 1,
+            "entry_idx": int(outs["entry_idx"][j]),
+            "exit_idx": int(outs["exit_idx"][j]),
+            "exit_reason": reason_map[int(outs["reason"][j])],
+            "entry_value": round(float(outs["entry_value"][j]), 6),
+            "exit_value": round(float(outs["exit_value"][j]), 6),
+            "fees": round(float(outs["fees"][j]), 6),
+            "pnl": round(float(outs["pnls"][j]), 6),
         }
         if ts_arr is not None:
-            row["entry_ts"] = int(ts_arr[entry_idx])
-            row["exit_ts"] = int(ts_arr[i])
-            row["duration_ns"] = int(ts_arr[i] - ts_arr[entry_idx])
+            row["entry_ts"] = int(ts_arr[row["entry_idx"]])
+            row["exit_ts"] = int(ts_arr[row["exit_idx"]])
+            row["duration_ns"] = int(row["exit_ts"] - row["entry_ts"])
         option_trades.append(row)
-        position = False
-        entry_idx = -1
-        entry_prices_eff = []
-        entry_fees = 0.0
-        # update drawdown at realized close
-        eqn = float(init_cash) + closed_pnl
-        if eqn > peak:
-            peak = eqn
-            peak_i = i
-        else:
-            if peak > 0.0:
-                dd = (peak - eqn) / peak * 100.0
-                if dd > max_dd:
-                    max_dd = dd
-            dur = i - peak_i
-            if dur > max_dd_dur:
-                max_dd_dur = dur
-
-    for i in range(n):
-        # 1) pending exit fill (signal exit) takes precedence over expiry
-        just_closed = False
-        if pending_exit_at == i and position:
-            _close(i, "signal", settle=False)
-            pending_exit_at = -1
-            just_closed = True
-        # 2) pending entry fill
-        if pending_entry_at == i and not position:
-            _open(i)
-            pending_entry_at = -1
-        # 3) expiry settlement (if still open at final structure expiry)
-        if position and not just_closed and i >= max_expiry and i > entry_idx:
-            _close(i, "expiry", settle=True)
-            pending_exit_at = -1
-        # 4) evaluate signals at event close
-        if not position and pending_entry_at < 0:
-            if ent[i]:
-                pending_entry_at = i + 1 + int(latency_events)
-        if position and pending_exit_at < 0:
-            if ext[i]:
-                pending_exit_at = i + 1 + int(latency_events)
-        # 5) mark equity
-        if position:
-            eq = float(init_cash) + closed_pnl + _unrealized(i, entry_prices_eff, entry_fees)
-        else:
-            eq = float(init_cash) + closed_pnl
-        if eq > peak:
-            peak = eq
-            peak_i = i
-        else:
-            if peak > 0.0:
-                dd = (peak - eq) / peak * 100.0
-                if dd > max_dd:
-                    max_dd = dd
-            dur = i - peak_i
-            if dur > max_dd_dur:
-                max_dd_dur = dur
-        if i in de_set:
-            day_eq[de_set[i]] = eq / float(init_cash)
-        # 6) end-of-data: close at last modelled premium, no slippage
-        if i == n - 1 and position:
-            _close(i, "end_of_data", settle=True)
-            eq = float(init_cash) + closed_pnl
-            day_eq[de_set[i]] = eq / float(init_cash)
-
-    # guarantee day snapshots for day_end indices before first trade etc
-    last = 1.0
-    for j in range(len(day_eq)):
-        if not np.isfinite(day_eq[j]):
-            day_eq[j] = last
-        last = day_eq[j]
-
     pnls = np.array([t["pnl"] for t in option_trades], dtype=np.float64)
     return OptionResult(
         name=name,
         params={"legs": len(legs_n), "contracts": float(contracts)},
-        day_eq=day_eq,
+        day_eq=outs["day_eq"],
         pnls=pnls,
         n_trades=len(option_trades),
-        max_drawdown_pct=float(max_dd),
-        max_drawdown_duration_bars=int(max_dd_dur),
+        max_drawdown_pct=float(outs["max_drawdown_pct"]),
+        max_drawdown_duration_bars=int(outs["max_drawdown_duration_bars"]),
         init_cash=float(init_cash),
         day_labels=None,
         n_bars=n,
@@ -908,3 +562,4 @@ def simulate_options(
         timestamps=ts_arr,
         legs=legs_n,
     )
+

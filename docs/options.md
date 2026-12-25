@@ -1,6 +1,6 @@
 # Options
 
-`kolibribt.options` provides pure NumPy/Numba Black-Scholes analytics, option
+`kolibribt.options` provides native Rust Black-Scholes analytics, option
 structures and a cash-settled multi-leg options backtester.
 
 ## Pricing, greeks and implied volatility

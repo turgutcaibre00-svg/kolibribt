@@ -1,9 +1,9 @@
 # Rule expressions
 
 Rules are plain strings: `long_entry`, `short_entry`, `long_exit`, `short_exit`.
-They are parsed with `ast`, validated against a whitelist, turned into a small
-function and compiled with numba (float64 element-wise semantics). Boolean results
-are packed into bitsets and fed to the event-sparse kernel.
+They are parsed, validated and evaluated by the Rust rule engine
+(float64 element-wise semantics). Boolean results can be emitted directly as
+bitsets and fed to the event-sparse kernel.
 
 > Use parentheses around comparisons when combining with `&` / `|`:
 > `(dev > thr) & (delta > 0.0)`. `and` / `or` / `not` are also accepted and

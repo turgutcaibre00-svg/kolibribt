@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.13.0
+- **Legacy JIT/Python backend removed**; the native Rust core is the only
+  execution engine for bars, tick/L2 orderflow, indicators, rules, metrics,
+  validation and options. `KOLIBRIBT_BACKEND` accepts `auto` or `rust`.
+- Removed the legacy JIT dependency/extra from `pyproject.toml`; package size
+  and import RSS are lower and CI only needs NumPy/pandas/arrow Rust crates.
+- Public low-level API cleaned up: `simulate_sparse`, `simulate_fast_bits`,
+  `run_threshold` replace the old `*_nb` names.
+- Test suite rewritten for Rust-only kernels (46 tests) including independent
+  NumPy/Black-Scholes checks and golden Strategy snapshots.
+- CI template builds the Rust core (`bash rust/build.sh`), runs `cargo test`,
+  pytest and builds wheel/sdist; release template publishes on tag.
+- Version bump to 0.13.0. Historical entries below describe earlier releases
+  that still had an optional JIT fallback.
+
 ## 0.12.0
 - Pure-Rust CLI strategy execution: `kolibri_rs run <bars.csv> <strategy.json> [out.json]`
   and `kolibri_rs sweep <bars.csv> <strategy.json> [out.json]` (rule strings,

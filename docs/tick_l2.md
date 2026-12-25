@@ -3,7 +3,7 @@
 `kolibribt.tick` adds native tick/quote and L2 depth support to KolibriBT while
 keeping the same `Result`-style API (`stats()`, `trades()`, `equity()`, export).
 
-## Orderflow features (Numba)
+## Orderflow features (Rust kernels)
 
 ```python
 import numpy as np

@@ -1,17 +1,16 @@
-"""KolibriBT — a tiny, numba-powered, event-sparse backtesting engine."""
+"""KolibriBT — a tiny, pure-Rust, event-sparse backtesting engine."""
 
-from .sim import prepare_signals, simulate, simulate_sparse_nb
+from .sim import prepare_signals, simulate, simulate_sparse
 from ._fast import (
     BLOCK_SIZE,
     prepare_blocks,
     prepare_signals_fast,
-    run_threshold_nb,
+    run_threshold,
     scan_gt,
     scan_lt,
     scan_symmetric,
     simulate_fast,
-    simulate_fast_nb,
-    simulate_fast_bits_nb,
+    simulate_fast_bits,
     sweep_thresholds,
     to_bits,
     bits_from_indices,
@@ -19,7 +18,7 @@ from ._fast import (
 )
 from . import indicators
 from .rules import CompiledExpression, RuleError, compile_expression
-from ._adv import simulate_advanced, simulate_advanced_nb
+from ._adv import simulate_advanced
 from .strategy import Strategy, Result, SweepResult, WalkForwardResult, from_signals
 from . import metrics, validation, io, report, plotting
 from . import tick as tick
@@ -67,21 +66,20 @@ from .options import (
     simulate_options,
 )
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"
 __all__ = [
     "prepare_signals",
     "simulate",
-    "simulate_sparse_nb",
+    "simulate_sparse",
     "BLOCK_SIZE",
     "scan_gt",
     "scan_lt",
     "scan_symmetric",
     "prepare_blocks",
     "prepare_signals_fast",
-    "simulate_fast_nb",
     "simulate_fast",
-    "simulate_fast_bits_nb",
-    "run_threshold_nb",
+    "simulate_fast_bits",
+    "run_threshold",
     "sweep_thresholds",
     "to_bits",
     "bits_from_indices",
@@ -96,7 +94,6 @@ __all__ = [
     "WalkForwardResult",
     "from_signals",
     "simulate_advanced",
-    "simulate_advanced_nb",
     "metrics",
     "validation",
     "io",

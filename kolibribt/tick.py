@@ -2,7 +2,7 @@
 
 This module extends KolibriBT beyond OHLCV bars with:
 
-* Numba-jitted orderflow features for top-of-book quotes, trades and L2 depth
+* Native Rust orderflow features for top-of-book quotes, trades and L2 depth
   snapshots (microprice, spread, order-book / depth imbalance, OFI, trade flow
   imbalance / delta);
 * a tick/quote backtester (market entries/exits, tick-anchored stop/target,
@@ -38,8 +38,6 @@ import math
 from typing import Any, Iterable
 
 import numpy as np
-from ._lazy_numba import njit
-
 from . import _rust
 
 __all__ = [
@@ -63,184 +61,10 @@ __all__ = [
 
 
 # --------------------------------------------------------------------------- #
-# Orderflow features (Numba kernels)
-# --------------------------------------------------------------------------- #
-@njit(cache=True, nogil=True)
-def _microprice_nb(bid, ask, bid_size, ask_size):
-    n = bid.shape[0]
-    out = np.empty(n, dtype=np.float64)
-    for i in range(n):
-        bs = bid_size[i]
-        azs = ask_size[i]
-        denom = bs + azs
-        if denom > 0.0 and math.isfinite(denom):
-            out[i] = (bid[i] * azs + ask[i] * bs) / denom
-        else:
-            out[i] = 0.5 * (bid[i] + ask[i])
-    return out
-
-
-@njit(cache=True, nogil=True)
-def _imbalance_nb(bid_size, ask_size):
-    n = bid_size.shape[0]
-    out = np.empty(n, dtype=np.float64)
-    for i in range(n):
-        bs = bid_size[i]
-        azs = ask_size[i]
-        denom = bs + azs
-        out[i] = (bs - azs) / denom if denom > 0.0 and math.isfinite(denom) else 0.0
-    return out
-
-
-@njit(cache=True, nogil=True)
-def _depth_imbalance_nb(bid_sz, ask_sz):
-    n = bid_sz.shape[0]
-    levels = bid_sz.shape[1]
-    out = np.empty(n, dtype=np.float64)
-    for i in range(n):
-        bs = 0.0
-        azs = 0.0
-        for l in range(levels):
-            v = bid_sz[i, l]
-            if math.isfinite(v) and v > 0.0:
-                bs += v
-            v = ask_sz[i, l]
-            if math.isfinite(v) and v > 0.0:
-                azs += v
-        denom = bs + azs
-        out[i] = (bs - azs) / denom if denom > 0.0 else 0.0
-    return out
-
-
-@njit(cache=True, nogil=True)
-def _ofi_nb(bid, ask, bid_size, ask_size):
-    """Best-level Order Flow Imbalance (Cont-Kukanov-Stoikov style)."""
-    n = bid.shape[0]
-    out = np.zeros(n, dtype=np.float64)
-    for i in range(1, n):
-        pb = bid[i - 1]
-        pa = ask[i - 1]
-        b = bid[i]
-        a = ask[i]
-        bsz = bid_size[i]
-        asz = ask_size[i]
-        pbsz = bid_size[i - 1]
-        pasz = ask_size[i - 1]
-        # bid contribution: positive when bid size improves/refills at same price
-        db = 0.0
-        if b >= pb:
-            db += bsz
-        if b <= pb:
-            db -= pbsz
-        da = 0.0
-        if a <= pa:
-            da += asz
-        if a >= pa:
-            da -= pasz
-        out[i] = db - da
-    return out
-
-
-@njit(cache=True, nogil=True)
-def _trade_delta_nb(trade_size, trade_side):
-    n = trade_size.shape[0]
-    out = np.empty(n, dtype=np.float64)
-    acc = 0.0
-    for i in range(n):
-        s = trade_size[i]
-        side = trade_side[i]
-        if math.isfinite(s) and s > 0.0:
-            if side > 0:
-                acc += s
-            elif side < 0:
-                acc -= s
-        out[i] = acc
-    return out
-
-
-@njit(cache=True, nogil=True)
-def _trade_flow_imbalance_nb(trade_size, trade_side, window):
-    n = trade_size.shape[0]
-    out = np.empty(n, dtype=np.float64)
-    signed = np.zeros(n, dtype=np.float64)
-    total = np.zeros(n, dtype=np.float64)
-    for i in range(n):
-        s = trade_size[i]
-        side = trade_side[i]
-        if math.isfinite(s) and s > 0.0:
-            total[i] = s
-            if side > 0:
-                signed[i] = s
-            elif side < 0:
-                signed[i] = -s
-    # prefix sums for O(n) rolling windows
-    ps = np.zeros(n + 1, dtype=np.float64)
-    pt = np.zeros(n + 1, dtype=np.float64)
-    for i in range(n):
-        ps[i + 1] = ps[i] + signed[i]
-        pt[i + 1] = pt[i] + total[i]
-    w = max(1, int(window))
-    for i in range(n):
-        lo = i - w + 1
-        if lo < 0:
-            lo = 0
-        denom = pt[i + 1] - pt[lo]
-        out[i] = (ps[i + 1] - ps[lo]) / denom if denom > 0.0 else 0.0
-    return out
-
-
-@njit(cache=True, nogil=True)
-def _spread_ticks_nb(bid, ask, tick_size):
-    n = bid.shape[0]
-    out = np.empty(n, dtype=np.float64)
-    if tick_size <= 0.0:
-        for i in range(n):
-            out[i] = 0.0
-        return out
-    for i in range(n):
-        out[i] = (ask[i] - bid[i]) / tick_size
-    return out
-
-
-@njit(cache=True, nogil=True)
-def _depth_vwap_nb(px, sz, row, qty):
-    """Walk levels of one snapshot; return (vwap, filled_qty)."""
-    levels = px.shape[1]
-    remaining = float(qty)
-    notional = 0.0
-    filled = 0.0
-    last_px = 0.0
-    for l in range(levels):
-        p = px[row, l]
-        s = sz[row, l]
-        if not (math.isfinite(p) and p > 0.0):
-            continue
-        last_px = p
-        if not (math.isfinite(s) and s > 0.0):
-            continue
-        take = s if s < remaining else remaining
-        if take <= 0.0:
-            continue
-        notional += take * p
-        filled += take
-        remaining -= take
-        if remaining <= 1e-12:
-            break
-    if remaining > 1e-12 and last_px > 0.0:
-        notional += remaining * last_px
-        filled += remaining
-        remaining = 0.0
-    if filled > 0.0:
-        return notional / filled, filled
-    return 0.0, 0.0
-
-
-# --------------------------------------------------------------------------- #
-# Public feature wrappers
+# Public feature wrappers (native Rust kernels)
 # --------------------------------------------------------------------------- #
 def _as_1d(x: Any, name: str) -> np.ndarray:
-    a = np.asarray(x, dtype=np.float64).reshape(-1)
-    return a
+    return np.asarray(x, dtype=np.float64).reshape(-1)
 
 
 def _same_len(*arrays: np.ndarray) -> None:
@@ -250,10 +74,6 @@ def _same_len(*arrays: np.ndarray) -> None:
             raise ValueError("all input arrays must have the same length")
 
 
-def _use_rust() -> bool:
-    return _rust.backend() == "rust" and _rust.tick_opt_available()
-
-
 def microprice(bid: Any, ask: Any, bid_size: Any, ask_size: Any) -> np.ndarray:
     """Size-weighted microprice ``(bid*ask_size + ask*bid_size)/(bid_size+ask_size)``."""
     b = _as_1d(bid, "bid")
@@ -261,9 +81,7 @@ def microprice(bid: Any, ask: Any, bid_size: Any, ask_size: Any) -> np.ndarray:
     bs = _as_1d(bid_size, "bid_size")
     az = _as_1d(ask_size, "ask_size")
     _same_len(b, a, bs, az)
-    if _use_rust():
-        return _rust.tick_microprice(b, a, bs, az)
-    return _microprice_nb(b, a, bs, az)
+    return _rust.tick_microprice(b, a, bs, az)
 
 
 def order_book_imbalance(bid_size: Any, ask_size: Any) -> np.ndarray:
@@ -271,9 +89,7 @@ def order_book_imbalance(bid_size: Any, ask_size: Any) -> np.ndarray:
     bs = _as_1d(bid_size, "bid_size")
     az = _as_1d(ask_size, "ask_size")
     _same_len(bs, az)
-    if _use_rust():
-        return _rust.tick_obi(bs, az)
-    return _imbalance_nb(bs, az)
+    return _rust.tick_obi(bs, az)
 
 
 def depth_imbalance(bid_sizes: Any, ask_sizes: Any) -> np.ndarray:
@@ -286,11 +102,7 @@ def depth_imbalance(bid_sizes: Any, ask_sizes: Any) -> np.ndarray:
         az = az[:, None]
     if bs.shape != az.shape or bs.ndim != 2:
         raise ValueError("bid_sizes and ask_sizes must have the same (n, levels) shape")
-    bs = np.ascontiguousarray(bs)
-    az = np.ascontiguousarray(az)
-    if _use_rust():
-        return _rust.tick_depth_imbalance(bs, az)
-    return _depth_imbalance_nb(bs, az)
+    return _rust.tick_depth_imbalance(np.ascontiguousarray(bs), np.ascontiguousarray(az))
 
 
 def order_flow_imbalance(bid: Any, ask: Any, bid_size: Any, ask_size: Any) -> np.ndarray:
@@ -300,27 +112,17 @@ def order_flow_imbalance(bid: Any, ask: Any, bid_size: Any, ask_size: Any) -> np
     bs = _as_1d(bid_size, "bid_size")
     az = _as_1d(ask_size, "ask_size")
     _same_len(b, a, bs, az)
-    if _use_rust():
-        return _rust.tick_ofi(b, a, bs, az)
-    return _ofi_nb(b, a, bs, az)
+    return _rust.tick_ofi(b, a, bs, az)
 
 
-def trade_flow_imbalance(
-    trade_size: Any, trade_side: Any, window: int = 100
-) -> np.ndarray:
-    """Rolling signed volume / total volume over ``window`` trade events.
-
-    ``trade_side`` is +1 for buyer-initiated, -1 for seller-initiated (0/trades
-    with invalid size are ignored in the numerator/denominator).
-    """
+def trade_flow_imbalance(trade_size: Any, trade_side: Any, window: int = 100) -> np.ndarray:
+    """Rolling signed volume / total volume over ``window`` trade events."""
     sz = _as_1d(trade_size, "trade_size")
     side = _as_1d(trade_side, "trade_side")
     _same_len(sz, side)
     if int(window) < 1:
         raise ValueError("window must be >= 1")
-    if _use_rust():
-        return _rust.tick_trade_flow_imbalance(sz, side, int(window))
-    return _trade_flow_imbalance_nb(sz, side, int(window))
+    return _rust.tick_trade_flow_imbalance(sz, side, int(window))
 
 
 def trade_delta(trade_size: Any, trade_side: Any) -> np.ndarray:
@@ -328,18 +130,14 @@ def trade_delta(trade_size: Any, trade_side: Any) -> np.ndarray:
     sz = _as_1d(trade_size, "trade_size")
     side = _as_1d(trade_side, "trade_side")
     _same_len(sz, side)
-    if _use_rust():
-        return _rust.tick_trade_delta(sz, side)
-    return _trade_delta_nb(sz, side)
+    return _rust.tick_trade_delta(sz, side)
 
 
 def spread_ticks(bid: Any, ask: Any, tick_size: float = 0.25) -> np.ndarray:
     b = _as_1d(bid, "bid")
     a = _as_1d(ask, "ask")
     _same_len(b, a)
-    if _use_rust():
-        return _rust.tick_spread_ticks(b, a, float(tick_size))
-    return _spread_ticks_nb(b, a, float(tick_size))
+    return _rust.tick_spread_ticks(b, a, float(tick_size))
 
 
 def depth_vwap(
@@ -354,18 +152,10 @@ def depth_vwap(
     """Volume-weighted execution price and filled quantity for every snapshot."""
     bpx, bsz, apx, asz = _prepare_depth_arrays(bid_px, bid_sz, ask_px, ask_sz)
     n = bpx.shape[0]
-    out_px = np.empty(n, dtype=np.float64)
-    out_fill = np.empty(n, dtype=np.float64)
     buy = str(side).lower() in ("buy", "bid_ask_buy", "long", "ask")
     px = apx if buy else bpx
     sz = asz if buy else bsz
-    if _use_rust():
-        return _rust.tick_depth_vwap(px, sz, n, bpx.shape[1], float(contracts), buy)
-    for i in range(n):
-        p, f = _depth_vwap_nb(px, sz, i, float(contracts))
-        out_px[i] = p
-        out_fill[i] = f
-    return out_px, out_fill
+    return _rust.tick_depth_vwap(px, sz, n, bpx.shape[1], float(contracts), buy)
 
 
 def l2_features(
@@ -379,35 +169,30 @@ def l2_features(
     trade_side: Any = None,
     window: int = 100,
 ) -> dict[str, np.ndarray]:
-    """Convenience bundle of L2 orderflow features from snapshot arrays.
-
-    Arrays may be 1-D top-of-book or 2-D ``(n_events, levels)`` depth snapshots.
-    ``microprice_dev`` is ``microprice - mid`` (in price units); divide by
-    ``tick_size`` for tick units.
-    """
+    """Convenience bundle of L2 orderflow features from snapshot arrays."""
     bpx, bsz, apx, asz = _prepare_depth_arrays(bid_px, bid_sz, ask_px, ask_sz)
     bid = bpx[:, 0]
     ask = apx[:, 0]
     bsz0 = bsz[:, 0]
     asz0 = asz[:, 0]
     mid = 0.5 * (bid + ask)
-    mp = _microprice_nb(bid, ask, bsz0, asz0)
+    mp = microprice(bid, ask, bsz0, asz0)
     out: dict[str, np.ndarray] = {
         "mid": mid,
         "microprice": mp,
         "microprice_dev": mp - mid,
         "spread": ask - bid,
-        "spread_ticks": _spread_ticks_nb(bid, ask, float(tick_size)),
-        "obi": _imbalance_nb(bsz0, asz0),
-        "depth_imbalance": _depth_imbalance_nb(bsz, asz),
-        "ofi": _ofi_nb(bid, ask, bsz0, asz0),
+        "spread_ticks": spread_ticks(bid, ask, float(tick_size)),
+        "obi": order_book_imbalance(bsz0, asz0),
+        "depth_imbalance": depth_imbalance(bsz, asz),
+        "ofi": order_flow_imbalance(bid, ask, bsz0, asz0),
     }
     if trade_size is not None and trade_side is not None:
         tsz = _as_1d(trade_size, "trade_size")
         tside = _as_1d(trade_side, "trade_side")
         _same_len(mid, tsz, tside)
-        out["trade_imbalance"] = _trade_flow_imbalance_nb(tsz, tside, int(window))
-        out["cum_delta"] = _trade_delta_nb(tsz, tside)
+        out["trade_imbalance"] = trade_flow_imbalance(tsz, tside, int(window))
+        out["cum_delta"] = trade_delta(tsz, tside)
     return out
 
 
@@ -445,222 +230,6 @@ def _prepare_depth_arrays(bid_px, bid_sz, ask_px, ask_sz):
 # --------------------------------------------------------------------------- #
 # Backtest simulator (shared by tick / L2 wrappers)
 # --------------------------------------------------------------------------- #
-@njit(cache=True, nogil=True)
-def _simulate_quotes_nb(
-    bid_px,
-    bid_sz,
-    ask_px,
-    ask_sz,
-    le,
-    lx,
-    se,
-    sx,
-    day_end,
-    tick_size,
-    contracts,
-    stop_ticks,
-    target_ticks,
-    slippage_ticks,
-    latency_events,
-    fee_per_side_usd,
-    multiplier,
-    init_cash,
-    out_day_eq,
-    out_pnls,
-    out_entry_idx,
-    out_exit_idx,
-    out_side,
-    out_reason,
-    out_entry_px,
-    out_exit_px,
-):
-    n = bid_px.shape[0]
-    nd = day_end.shape[0]
-    # trade buffers
-    nt = 0
-    max_trades = n // 2 + 4
-    # state
-    cash = float(init_cash)
-    peak = float(init_cash)
-    max_dd = 0.0
-    max_dd_dur = 0
-    peak_i = 0
-    day_k = 0
-    pos = 0
-    entry_px = 0.0
-    entry_idx = -1
-    entry_fee = 0.0
-    stop_px = 0.0
-    target_px = 0.0
-    pending_dir = 0
-    pending_at = -1
-    pending_exit = False
-    pending_exit_at = -1
-    qty = float(contracts)
-    abs_contracts = abs(qty)
-    slip = float(slippage_ticks) * float(tick_size)
-    last_mid = 0.5 * (bid_px[0, 0] + ask_px[0, 0])
-
-    for i in range(n):
-        bid0 = bid_px[i, 0]
-        ask0 = ask_px[i, 0]
-        if math.isfinite(bid0) and math.isfinite(ask0) and bid0 > 0.0 and ask0 > 0.0:
-            last_mid = 0.5 * (bid0 + ask0)
-        exited_bracket = False
-        filled_this_event = False
-
-        # 1) pending entry fill
-        if pending_dir != 0 and pending_at == i:
-            if pending_dir > 0:
-                p, _f = _depth_vwap_nb(ask_px, ask_sz, i, qty)
-                if p > 0.0:
-                    fill = p + slip
-                else:
-                    fill = ask0 + slip
-            else:
-                p, _f = _depth_vwap_nb(bid_px, bid_sz, i, qty)
-                if p > 0.0:
-                    fill = p - slip
-                else:
-                    fill = bid0 - slip
-            pos = pending_dir
-            entry_px = fill
-            entry_idx = i
-            pending_dir = 0
-            pending_at = -1
-            entry_fee = float(fee_per_side_usd) * abs_contracts
-            cash -= entry_fee
-            if stop_ticks > 0.0:
-                stop_px = fill - stop_ticks * tick_size if pos > 0 else fill + stop_ticks * tick_size
-            else:
-                stop_px = 0.0
-            if target_ticks > 0.0:
-                target_px = fill + target_ticks * tick_size if pos > 0 else fill - target_ticks * tick_size
-            else:
-                target_px = 0.0
-            filled_this_event = True
-
-        # 2) pending exit fill (signal exit)
-        elif pending_exit and pending_exit_at == i and pos != 0:
-            if pos > 0:
-                p, _f = _depth_vwap_nb(bid_px, bid_sz, i, abs(qty))
-                fill = (p - slip) if p > 0.0 else (bid0 - slip)
-            else:
-                p, _f = _depth_vwap_nb(ask_px, ask_sz, i, abs(qty))
-                fill = (p + slip) if p > 0.0 else (ask0 + slip)
-            exit_fee = float(fee_per_side_usd) * abs_contracts
-            gross = (fill - entry_px) * pos * multiplier * abs_contracts
-            cash += gross - exit_fee
-            out_entry_idx[nt] = entry_idx
-            out_exit_idx[nt] = i
-            out_side[nt] = pos
-            out_reason[nt] = 3  # signal
-            out_entry_px[nt] = entry_px
-            out_exit_px[nt] = fill
-            out_pnls[nt] = gross - entry_fee - exit_fee
-            nt += 1
-            pos = 0
-            pending_exit = False
-            pending_exit_at = -1
-            filled_this_event = True
-
-        # 3) bracket stop / target on existing position (not on entry event)
-        if pos != 0 and i > entry_idx and not filled_this_event:
-            if pos > 0:
-                if stop_ticks > 0.0 and bid0 <= stop_px:
-                    fill = bid0 - slip
-                    reason = 1
-                elif target_ticks > 0.0 and bid0 >= target_px:
-                    fill = target_px
-                    reason = 2
-                else:
-                    fill = 0.0
-                    reason = 0
-            else:
-                if stop_ticks > 0.0 and ask0 >= stop_px:
-                    fill = ask0 + slip
-                    reason = 1
-                elif target_ticks > 0.0 and ask0 <= target_px:
-                    fill = target_px
-                    reason = 2
-                else:
-                    fill = 0.0
-                    reason = 0
-            if reason != 0:
-                exit_fee = float(fee_per_side_usd) * abs_contracts
-                gross = (fill - entry_px) * pos * multiplier * abs_contracts
-                cash += gross - exit_fee
-                out_entry_idx[nt] = entry_idx
-                out_exit_idx[nt] = i
-                out_side[nt] = pos
-                out_reason[nt] = reason
-                out_entry_px[nt] = entry_px
-                out_exit_px[nt] = fill
-                out_pnls[nt] = gross - entry_fee - exit_fee
-                nt += 1
-                pos = 0
-                pending_exit = False
-                pending_exit_at = -1
-                exited_bracket = True
-
-        # 4) evaluate signals at event close (no signal on bracket-exit event)
-        if pos == 0 and pending_dir == 0 and not exited_bracket:
-            if le[i] and not se[i]:
-                pending_dir = 1
-                pending_at = i + 1 + int(latency_events)
-            elif se[i] and not le[i]:
-                pending_dir = -1
-                pending_at = i + 1 + int(latency_events)
-        elif pos != 0 and not pending_exit and not exited_bracket:
-            if (pos > 0 and lx[i]) or (pos < 0 and sx[i]):
-                pending_exit = True
-                pending_exit_at = i + 1 + int(latency_events)
-
-        # 5) mark equity at mid
-        eq = cash
-        if pos != 0:
-            eq += (last_mid - entry_px) * pos * multiplier * abs_contracts
-        if eq > peak:
-            peak = eq
-            peak_i = i
-        else:
-            dd = (peak - eq) / peak * 100.0 if peak > 0.0 else 0.0
-            if dd > max_dd:
-                max_dd = dd
-            dur = i - peak_i
-            if dur > max_dd_dur:
-                max_dd_dur = dur
-        if day_k < nd and i == day_end[day_k]:
-            out_day_eq[day_k] = eq / init_cash
-            day_k += 1
-
-    # end-of-data synthetic close at last mid, exit fee only
-    if pos != 0:
-        exit_fee = float(fee_per_side_usd) * abs_contracts
-        gross = (last_mid - entry_px) * pos * multiplier * abs_contracts
-        cash += gross - exit_fee
-        out_entry_idx[nt] = entry_idx
-        out_exit_idx[nt] = n - 1
-        out_side[nt] = pos
-        out_reason[nt] = 5  # end_of_data
-        out_entry_px[nt] = entry_px
-        out_exit_px[nt] = last_mid
-        out_pnls[nt] = gross - entry_fee - exit_fee
-        nt += 1
-        pos = 0
-        eq = cash
-        if eq > peak:
-            peak = eq
-            peak_i = n - 1
-        else:
-            dd = (peak - eq) / peak * 100.0 if peak > 0.0 else 0.0
-            if dd > max_dd:
-                max_dd = dd
-        if nd > 0 and day_end[nd - 1] == n - 1:
-            out_day_eq[nd - 1] = eq / init_cash
-    return nt, float(max_dd), int(max_dd_dur)
-
-
 def _normalize_day_end(day_end: Any, n: int, timestamps: Any) -> np.ndarray:
     if n <= 0:
         raise ValueError("at least one event is required")
@@ -713,66 +282,29 @@ def _run_simulation(
     st = max(0.0, float(stop_ticks)) if stop_ticks is not None else 0.0
     tg = max(0.0, float(target_ticks)) if target_ticks is not None else 0.0
     de = _normalize_day_end(day_end, n, timestamps)
-    max_trades = n // 2 + 4
-    if _use_rust():
-        out = _rust.tick_simulate_quotes(
-            bpx, bsz, apx, asz, n, bpx.shape[1], le, lx, se, sx, de,
-            float(tick_size), float(contracts), st, tg, int(slippage_ticks),
-            int(latency_events), float(fee_per_side_usd), float(multiplier),
-            float(init_cash),
-        )
-        nt = out["n_trades"]
-        mdd = out["max_drawdown_pct"]
-        mdur = out["max_drawdown_duration_bars"]
-        out_day_eq = out["day_eq"]
-        out_pnls = out["pnls"]
-        out_entry_idx = out["entry_idx"]
-        out_exit_idx = out["exit_idx"]
-        out_side = out["side"]
-        out_reason = out["reason"]
-        out_entry_px = out["entry_price"]
-        out_exit_px = out["exit_price"]
-    else:
-        out_pnls = np.empty(max_trades, dtype=np.float64)
-        out_entry_idx = np.empty(max_trades, dtype=np.int64)
-        out_exit_idx = np.empty(max_trades, dtype=np.int64)
-        out_side = np.empty(max_trades, dtype=np.int64)
-        out_reason = np.empty(max_trades, dtype=np.int64)
-        out_entry_px = np.empty(max_trades, dtype=np.float64)
-        out_exit_px = np.empty(max_trades, dtype=np.float64)
-        out_day_eq = np.empty(len(de), dtype=np.float64)
-        nt, mdd, mdur = _simulate_quotes_nb(
-            bpx, bsz, apx, asz, le, lx, se, sx, de,
-            float(tick_size), float(contracts), st, tg, int(slippage_ticks),
-            int(latency_events), float(fee_per_side_usd), float(multiplier),
-            float(init_cash), out_day_eq, out_pnls, out_entry_idx, out_exit_idx,
-            out_side, out_reason, out_entry_px, out_exit_px,
-        )
-        out_pnls = out_pnls[:nt]
-        out_entry_idx = out_entry_idx[:nt]
-        out_exit_idx = out_exit_idx[:nt]
-        out_side = out_side[:nt]
-        out_reason = out_reason[:nt]
-        out_entry_px = out_entry_px[:nt]
-        out_exit_px = out_exit_px[:nt]
-    # Make the run inspectable as a normal Result (stats/trades/equity/export)
+    out = _rust.tick_simulate_quotes(
+        bpx, bsz, apx, asz, n, bpx.shape[1], le, lx, se, sx, de,
+        float(tick_size), float(contracts), st, tg, int(slippage_ticks),
+        int(latency_events), float(fee_per_side_usd), float(multiplier),
+        float(init_cash),
+    )
     res = TickResult(
         name=name,
         params={},
-        day_eq=out_day_eq,
-        pnls=out_pnls,
-        n_trades=nt,
-        max_drawdown_pct=mdd,
-        max_drawdown_duration_bars=mdur,
+        day_eq=out["day_eq"],
+        pnls=out["pnls"],
+        n_trades=out["n_trades"],
+        max_drawdown_pct=out["max_drawdown_pct"],
+        max_drawdown_duration_bars=out["max_drawdown_duration_bars"],
         init_cash=float(init_cash),
         n_bars=n,
         trade_arrays={
-            "entry_idx": out_entry_idx,
-            "exit_idx": out_exit_idx,
-            "side": out_side,
-            "reason": out_reason,
-            "entry_price": out_entry_px,
-            "exit_price": out_exit_px,
+            "entry_idx": out["entry_idx"],
+            "exit_idx": out["exit_idx"],
+            "side": out["side"],
+            "reason": out["reason"],
+            "entry_price": out["entry_price"],
+            "exit_price": out["exit_price"],
         },
     )
     res.timestamps = np.asarray(timestamps, dtype=np.int64).reshape(-1) if timestamps is not None else None

@@ -22,7 +22,7 @@ def main() -> None:
     n_bt = int(sys.argv[3]) if len(sys.argv) > 3 else 100_000
     rng = np.random.default_rng(123)
 
-    # warm numba
+    # warm up native kernels
     kbt.bs_price(100.0, 100.0, 1.0, 0.02, 0.2, "call")
     kbt.bs_greeks(100.0, 100.0, 1.0, 0.02, 0.2, "call")
     kbt.implied_volatility(8.0, 100.0, 100.0, 1.0, 0.0, "call")

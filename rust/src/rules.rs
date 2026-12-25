@@ -1,5 +1,5 @@
 //! Safe rule expression DSL (pure Rust): parser, validator and evaluator.
-//! Mirrors `kolibribt/rules.py` / the generated numba expressions.
+//! Mirrors `kolibribt/rules.py` / the generated legacy Python expressions.
 
 use crate::indicators as ind;
 use std::ffi::CStr;
