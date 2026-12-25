@@ -32,8 +32,13 @@ import numpy as np
 from numba import njit
 
 from . import indicators as _ind
+from . import _rust
 
 __all__ = ["RuleError", "CompiledExpression", "compile_expression"]
+
+
+def _use_rust_rule() -> bool:
+    return _rust.backend() == "rust" and _rust.rule_available()
 
 _FUNCS: dict[str, str] = {
     "abs": "np.abs",
@@ -247,9 +252,36 @@ class CompiledExpression:
         self.func = func
         self.code = code
         self.bits_func = bits_func
+        self.rust_rule = False
 
     def eval(self, columns: dict[str, Any], params: dict[str, Any] | None = None, n: int | None = None) -> np.ndarray:
         params = params or {}
+        if self.rust_rule:
+            if not self.columns and not self.params:
+                raise RuleError("rule expression does not reference any column or parameter")
+            col_arrays = []
+            for name in self.columns:
+                if name not in columns:
+                    raise RuleError(f"missing column {name!r} for rule {self.expr!r}")
+                col_arrays.append(np.ascontiguousarray(np.asarray(columns[name], dtype=np.float64).reshape(-1)))
+            param_vals = []
+            for name in self.params:
+                if name not in params:
+                    raise RuleError(f"missing parameter {name!r} for rule {self.expr!r}")
+                v = params[name]
+                param_vals.append(float(v))
+            n_eff = int(col_arrays[0].shape[0]) if col_arrays else int(n or 1)
+            if col_arrays and any(a.shape[0] != n_eff for a in col_arrays):
+                raise RuleError(f"rule {self.expr!r} columns must have the same length")
+            if n is not None and col_arrays and n_eff != int(n):
+                raise RuleError(f"rule {self.expr!r} column length {n_eff}, expected {n}")
+            try:
+                arr = _rust.rule_eval(self.expr, col_arrays, list(self.columns), param_vals, list(self.params), n_eff, bits=False)
+            except Exception as exc:
+                raise RuleError(str(exc)) from exc
+            if n is not None and arr.shape[0] != n:
+                raise RuleError(f"rule {self.expr!r} returned length {arr.shape[0]}, expected {n}")
+            return arr
         args = []
         for name in self.columns:
             if name not in columns:
@@ -289,6 +321,31 @@ class CompiledExpression:
         identical to ``to_bits(eval(...))`` (float64 comparisons, bit i = bar i,
         little bit order). Otherwise falls back to ``to_bits(eval(...))``.
         """
+        if self.rust_rule:
+            params = params or {}
+            if not self.columns and not self.params:
+                raise RuleError("rule expression does not reference any column or parameter")
+            col_arrays = []
+            for name in self.columns:
+                if name not in columns:
+                    raise RuleError(f"missing column {name!r} for rule {self.expr!r}")
+                col_arrays.append(np.ascontiguousarray(np.asarray(columns[name], dtype=np.float64).reshape(-1)))
+            param_vals = []
+            for name in self.params:
+                if name not in params:
+                    raise RuleError(f"missing parameter {name!r} for rule {self.expr!r}")
+                param_vals.append(float(params[name]))
+            if not col_arrays:
+                raise RuleError("fused bitset evaluation needs at least one column")
+            n_eff = int(col_arrays[0].shape[0])
+            if any(a.shape[0] != n_eff for a in col_arrays):
+                raise RuleError(f"rule {self.expr!r} columns must have the same length")
+            if n is not None and n_eff != int(n):
+                raise RuleError(f"rule {self.expr!r} column length {n_eff}, expected {n}")
+            try:
+                return _rust.rule_eval(self.expr, col_arrays, list(self.columns), param_vals, list(self.params), n_eff, bits=True)
+            except Exception as exc:
+                raise RuleError(str(exc)) from exc
         if self.bits_func is None:
             from ._fast import to_bits
 
@@ -339,6 +396,29 @@ def compile_expression(
     """
     if not isinstance(expr, str) or not expr.strip():
         raise RuleError("rule expression must be a non-empty string")
+    column_names_list = list(column_names)
+    param_names_list = list(param_names)
+    if _use_rust_rule():
+        try:
+            uc, up, flags = _rust.rule_info(expr, column_names_list, param_names_list)
+        except Exception as exc:
+            raise RuleError(str(exc)) from exc
+        used_cols = [column_names_list[i] for i in uc]
+        used_params = [param_names_list[i] for i in up]
+        is_bool_root = bool(flags & 1)
+        has_call = bool(flags & 2)
+        has_col = bool(flags & 4)
+        bits_marker = (lambda *a, **k: None) if (is_bool_root and not has_call and has_col) else None
+        ce = CompiledExpression(
+            expr=expr,
+            columns=used_cols,
+            params=used_params,
+            func=None,
+            code=expr,
+            bits_func=bits_marker,
+        )
+        ce.rust_rule = True
+        return ce
     try:
         tree = ast.parse(expr, mode="eval")
     except SyntaxError as exc:
@@ -346,7 +426,7 @@ def compile_expression(
     for node in ast.walk(tree):
         if not isinstance(node, _ALLOWED_NODES):
             raise RuleError(f"unsupported syntax in rule expression: {type(node).__name__}")
-    gen = _Generator(column_names, param_names)
+    gen = _Generator(column_names_list, param_names_list)
     body_src = gen.visit(tree)
     arg_list = [f"c_{i}" for i in range(len(gen.used_columns))] + [f"p_{i}" for i in range(len(gen.used_params))]
     code = f"def _rule({', '.join(arg_list)}):\n    return {body_src}\n"

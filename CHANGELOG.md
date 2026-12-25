@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.2
+- Pure-Rust rule DSL (`rust/src/rules.rs`): tokenizer, recursive-descent parser,
+  name validation (columns/params/function whitelist), arithmetic/comparison/
+  boolean/conditional expressions, chained comparisons, indicator/helper calls,
+  evaluation to bool mask and fused bitset output.
+- Python `compile_expression` dispatches to Rust when available; Numba/AST
+  compiler retained as fallback. Rust-vs-Numba parity test covers 20 rule cases
+  including indicators, if/else, clip, where, eval and eval_bits; error handling
+  (unknown names/functions/unsafe syntax) preserved.
+- Tests: 41 passed on Rust, Numba fallback verified; Rust unit tests 7 passed.
+
 ## 0.11.1
 - Pure-Rust technical indicators (`rust/src/indicators.rs`): shift, diff, change,
   rolling mean/std/min/max, zscore, ema, wma, rsi, true_range, atr, vwap,

@@ -210,6 +210,100 @@ def _configure(lib: ctypes.CDLL) -> None:
             getattr(lib, _name).restype = None
 
 
+def rule_available() -> bool:
+    lib = load_library()
+    return lib is not None and hasattr(lib, "kbt_rule_eval")
+
+
+if _LIB is not None and hasattr(_LIB, "kbt_rule_eval"):
+    pass
+
+
+def _configure_rules(lib: ctypes.CDLL) -> None:
+    if not hasattr(lib, "kbt_rule_eval"):
+        return
+    vp, sz = ctypes.c_void_p, ctypes.c_size_t
+    c_int = ctypes.c_int32
+    lib.kbt_rule_info.argtypes = [
+        vp, sz, sz, vp, sz, vp,
+        vp, vp, vp, vp, vp, vp, sz,
+    ]
+    lib.kbt_rule_info.restype = ctypes.c_int
+    lib.kbt_rule_eval.argtypes = [
+        vp, sz, sz, sz, vp, vp, sz, vp, vp, vp, vp, sz, vp, sz,
+    ]
+    lib.kbt_rule_eval.restype = ctypes.c_int
+
+
+def rule_info(expr: str, column_names, param_names):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_rule_info"):
+        raise RuntimeError("Rust rule engine unavailable")
+    _configure_rules(lib)
+    cols = [str(c) for c in column_names]
+    params = [str(p) for p in param_names]
+    eb = expr.encode("utf-8")
+    c_arr = (ctypes.c_char_p * len(cols))(*[c.encode("utf-8") for c in cols]) if cols else None
+    p_arr = (ctypes.c_char_p * len(params))(*[p.encode("utf-8") for p in params]) if params else None
+    out_c = (ctypes.c_int32 * max(1, len(cols)))()
+    out_p = (ctypes.c_int32 * max(1, len(params)))()
+    ncols = ctypes.c_int32(0)
+    nparams = ctypes.c_int32(0)
+    flags = ctypes.c_int32(0)
+    err = ctypes.create_string_buffer(1024)
+    rc = lib.kbt_rule_info(
+        eb, len(eb), len(cols),
+        ctypes.cast(c_arr, ctypes.c_void_p) if cols else 0,
+        len(params),
+        ctypes.cast(p_arr, ctypes.c_void_p) if params else 0,
+        out_c, ctypes.byref(ncols), out_p, ctypes.byref(nparams), ctypes.byref(flags),
+        err, len(err),
+    )
+    if rc != 0:
+        raise ValueError(err.value.decode("utf-8", "replace") or "rule error")
+    uc = [int(out_c[i]) for i in range(int(ncols.value))]
+    up = [int(out_p[i]) for i in range(int(nparams.value))]
+    return uc, up, int(flags.value)
+
+
+def rule_eval(expr, col_arrays, col_names, param_values, param_names, n, *, bits=False):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_rule_eval"):
+        raise RuntimeError("Rust rule engine unavailable")
+    _configure_rules(lib)
+    eb = expr.encode("utf-8")
+    arrs = [np.ascontiguousarray(np.asarray(a, dtype=np.float64).reshape(-1)) for a in col_arrays]
+    if arrs and any(a.shape[0] != n for a in arrs):
+        raise ValueError("all rule columns must have the same length")
+    ptrs = (ctypes.c_void_p * len(arrs))(*[int(a.ctypes.data) for a in arrs]) if arrs else None
+    c_arr = (ctypes.c_char_p * len(col_names))(*[str(c).encode("utf-8") for c in col_names]) if col_names else None
+    p_arr = (ctypes.c_char_p * len(param_names))(*[str(p).encode("utf-8") for p in param_names]) if param_names else None
+    pvals = np.ascontiguousarray(np.asarray(param_values, dtype=np.float64)) if param_values else np.zeros(0, dtype=np.float64)
+    if bits:
+        n_words = (n + 63) // 64
+        out = np.zeros(n_words, dtype=np.uint64)
+        mask_ptr = 0
+        bits_ptr = int(out.ctypes.data)
+    else:
+        out = np.zeros(n, dtype=np.uint8)
+        mask_ptr = int(out.ctypes.data)
+        bits_ptr = 0
+        n_words = 0
+    err = ctypes.create_string_buffer(1024)
+    rc = lib.kbt_rule_eval(
+        eb, len(eb), int(n), len(arrs),
+        ctypes.cast(c_arr, ctypes.c_void_p) if arrs else 0,
+        ctypes.cast(ptrs, ctypes.c_void_p) if arrs else 0,
+        len(param_names),
+        ctypes.cast(p_arr, ctypes.c_void_p) if param_names else 0,
+        int(pvals.ctypes.data) if len(pvals) else 0,
+        mask_ptr, bits_ptr, n_words, err, len(err),
+    )
+    if rc != 0:
+        raise ValueError(err.value.decode("utf-8", "replace") or "rule error")
+    return out if bits else out.astype(np.bool_)
+
+
 def available() -> bool:
     return load_library() is not None
 

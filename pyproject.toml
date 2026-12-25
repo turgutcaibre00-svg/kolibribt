@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kolibribt"
-version = "0.11.1"
+version = "0.11.2"
 description = "Pure-Rust native core for bar, tick, L2 orderflow and options backtesting with ultra-fast parameter sweeps and Python bindings"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -181,3 +181,59 @@ def test_indicators_rust_matches_numba():
     nn = _with_backend("numba", lambda: {k: f() for k, f in cases.items()})
     for k in cases:
         np.testing.assert_allclose(r[k], nn[k], rtol=1e-12, atol=1e-12, equal_nan=True, err_msg=k)
+
+
+def test_rules_rust_matches_numba():
+    _require_native()
+    from kolibribt.rules import compile_expression
+    from kolibribt._fast import to_bits
+
+    rng = np.random.default_rng(321)
+    n = 4000
+    cols = {
+        "dev": rng.normal(0, 1, n),
+        "d": rng.normal(0, 1, n),
+        "close": 100 + np.cumsum(rng.normal(0, 1, n)),
+        "high": 101 + np.cumsum(rng.normal(0, 1, n)),
+        "low": 99 + np.cumsum(rng.normal(0, 1, n)),
+        "vol": rng.uniform(1, 5, n),
+    }
+    cases = [
+        ("(dev > thr) & (d > 0.0)", ["thr"], {"thr": 0.3}),
+        ("(dev > 0.0) | (d < 0.0)", [], {}),
+        ("not (dev > 0.0)", [], {}),
+        ("(dev * 2.0 + d) > (thr / 2.0)", ["thr"], {"thr": 0.5}),
+        ("dev > 0.0 if flag else d > 0.0", ["flag"], {"flag": 1.0}),
+        ("clip(dev, -1.0, 1.0) > 0.5", [], {}),
+        ("(close > sma(close, 10)) & (zscore(dev, 20) < 0.5)", [], {}),
+        ("cross_above(close, ema(close, 10))", [], {}),
+        ("close > bb_lower(close, 20, 2.0)", [], {}),
+        ("(dev > a) & (dev < b)", ["a", "b"], {"a": -0.5, "b": 0.5}),
+        ("shift(dev, 2) > 0.0", [], {}),
+        ("change(close, 3) > 0.0", [], {}),
+        ("rsi(close, 14) > 50.0", [], {}),
+        ("atr(high, low, close, 14) > 0.0", [], {}),
+        ("vwap(close, vol) > 0.0", [], {}),
+        ("rolling_min(close, 20) > 0.0", [], {}),
+        ("rolling_max(close, 20) > 0.0", [], {}),
+        ("rolling_std(dev, 20) > 0.5", [], {}),
+        ("ema(close, 10) > wma(close, 10)", [], {}),
+        ("where(dev > 0.0, d, -d) > 0.0", [], {}),
+    ]
+    old = _rust._BACKEND
+    try:
+        _rust.set_backend("rust")
+        r_results = [(compile_expression(e, cols.keys(), p).eval(cols, pv),
+                      compile_expression(e, cols.keys(), p).eval_bits(cols, pv)) for e, p, pv in cases]
+        _rust.set_backend("numba")
+        n_results = [(compile_expression(e, cols.keys(), p).eval(cols, pv),
+                      compile_expression(e, cols.keys(), p).eval_bits(cols, pv)) for e, p, pv in cases]
+    finally:
+        _rust.set_backend(old)
+    for (e, _, _), (r_mask, r_bits), (n_mask, n_bits) in zip(cases, r_results, n_results):
+        np.testing.assert_array_equal(r_mask, n_mask, err_msg=e)
+        np.testing.assert_array_equal(r_bits, n_bits, err_msg=f"{e} bits")
+    # error handling
+    for bad in ("unknown > 1.0", "__import__('os').system('ls')", "dev > missing_param"):
+        with pytest.raises(Exception):
+            compile_expression(bad, cols.keys(), ["thr"])

@@ -6,6 +6,7 @@
 pub mod tick;
 pub mod options;
 pub mod indicators;
+pub mod rules;
 
 #[inline(always)]
 fn next_set_bit(bits: &[u64], n: usize, start: usize) -> usize {
