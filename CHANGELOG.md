@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+- Limit/stop entry orders: `Strategy.entry_orders("limit"|"stop", pct=/ticks=/fraction=, ttl_bars=)`
+  (gap-aware fills, limit without slippage, stop with slippage, order TTL in bars).
+- Partial take-profit: `Strategy.partial_take_profit(fraction, second_target_...)`
+  closes part of the position at TP1 (trade log reason `take_profit_partial`) and
+  keeps the remainder with the same stop and optional second target.
+- Advanced kernel defaults remain bit-identical to the fast bitset kernel
+  (parity 200/200); trade log reasons extended with `take_profit_partial`.
+
 ## 0.4.0
 - Trade log in `Result.trades()` (entry/exit idx, prices, side, reason, bars held, PnL).
 - Advanced kernel: trailing stop, breakeven trigger, time exit (`exit_after_bars`),

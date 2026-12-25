@@ -194,8 +194,9 @@ Additional 0.4 features:
   exit reason (`stop`, `take_profit`, `signal`, `time`, `end_of_data`), bars
   held and PnL.
 - **Order/position management** — `.trailing_stop(...)`, `.breakeven(trigger=...)`,
-  `.exit_after_bars(n)`, and `.sizing("fixed"|"risk"|"notional"|"leverage", value)`
-  (risk sizing needs a stop-loss).
+  `.exit_after_bars(n)`, `.entry_orders("market"|"limit"|"stop", pct=/ticks=/fraction=, ttl_bars=)`,
+  `.partial_take_profit(fraction, second_target_pct=...)`, and
+  `.sizing("fixed"|"risk"|"notional"|"leverage", value)` (risk sizing needs a stop-loss).
 - **Multi-symbol** — `strategy.run({"MNQ": df1, "MES": df2}, day_end=...)` and
   `sweep`/`random_sweep` across symbols (equal or custom weights; combined
   daily-return equity, per-symbol trade log).

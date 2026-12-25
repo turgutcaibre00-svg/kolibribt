@@ -238,3 +238,73 @@ def test_robustness_random_sweep_and_validation_report():
     assert dd is not None
     ab = kbt.metrics.alpha_beta(kbt.metrics.daily_returns(r.day_eq), kbt.metrics.daily_returns(r.day_eq))
     assert abs(ab["beta"] - 1.0) < 1e-6
+
+
+def test_limit_and_stop_entry_orders():
+    # signal bar 0 long; bar 1 low touches a limit level below close[0]
+    # bars: idx0 close=100; idx1 open=100, high=101, low=98, close=99.5
+    o = np.array([100.0, 100.0, 99.5, 99.5])
+    h = np.array([100.5, 101.0, 99.8, 99.6])
+    l = np.array([99.8, 98.0, 99.2, 99.4])
+    c = np.array([100.0, 99.5, 99.5, 99.5])
+    dev = np.array([1.0, 0.0, 0.0, 0.0])
+    data = {"open": o, "high": h, "low": l, "close": c, "dev": dev}
+    de = np.array([3], dtype=np.int64)
+    base = (
+        kbt.Strategy.create("limit")
+        .long_entry("dev > 0.5")
+        .short_entry("dev < -0.5")
+        .long_exit("dev < -0.5")
+        .short_exit("dev > 0.5")
+        .take_profit(fraction=0.02)
+        .stop_loss(fraction=0.02)
+    )
+    # limit 1% below signal close: level = 99.0 -> filled at bar 1 level (since open 100 > level)
+    r_lim = base.entry_orders("limit", fraction=0.01, ttl_bars=1).run(data, day_end=de)
+    tr = r_lim.trades()
+    assert r_lim.n_trades == 1
+    assert int(tr.iloc[0]["entry_idx"]) == 1
+    assert abs(float(tr.iloc[0]["entry_price"]) - 99.0) < 1e-9
+
+    # stop 0.5% above signal close: level = 100.5 -> bar 1 high 101 fills at max(open, level)=100.5
+    r_stop = base.entry_orders("stop", fraction=0.005, ttl_bars=1).run(data, day_end=de)
+    tr2 = r_stop.trades()
+    assert r_stop.n_trades == 1
+    assert int(tr2.iloc[0]["entry_idx"]) == 1
+    assert abs(float(tr2.iloc[0]["entry_price"]) - 100.5) < 1e-9
+
+    # limit far below (no touch) with ttl=1 expires -> no trades
+    r_miss = base.entry_orders("limit", fraction=0.05, ttl_bars=1).run(data, day_end=de)
+    assert r_miss.n_trades == 0
+
+
+def test_partial_take_profit_and_second_target():
+    # long entry at bar1 open=100; TP1=102 (2%), stop=99 (1%); bar2 high reaches 103
+    # -> partial half at 102; TP2=104 (4%) reached bar3 -> remainder at 104
+    o = np.array([100.0, 100.0, 100.0, 101.0, 104.0, 104.0])
+    h = np.array([100.2, 100.5, 103.0, 104.5, 104.5, 104.5])
+    l = np.array([99.9, 99.8, 99.9, 100.5, 103.0, 103.5])
+    c = np.array([100.0, 100.2, 102.5, 103.5, 104.0, 104.0])
+    dev = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    data = {"open": o, "high": h, "low": l, "close": c, "dev": dev}
+    de = np.array([5], dtype=np.int64)
+    st = (
+        kbt.Strategy.create("partial")
+        .long_entry("dev > 0.5")
+        .short_entry("dev < -0.5")
+        .long_exit("dev < -0.5")
+        .short_exit("dev > 0.5")
+        .stop_loss(fraction=0.01)
+        .take_profit(fraction=0.02)
+        .partial_take_profit(0.5, second_target_fraction=0.04)
+        .fees(frac=0.0)
+    )
+    r = st.run(data, day_end=de)
+    tr = r.trades()
+    assert r.n_trades == 2
+    assert list(tr["reason"]) == ["take_profit_partial", "take_profit"]
+    assert abs(float(tr.iloc[0]["exit_price"]) - 102.0) < 1e-9
+    assert abs(float(tr.iloc[1]["exit_price"]) - 104.0) < 1e-9
+    # half at +2, half at +4 -> total pnl 3.0 per contract
+    assert abs(float(r.pnls.sum()) - 3.0) < 1e-9
+    assert abs(float(r.day_eq[-1] - (1.0 + 3.0 / 100_000.0))) < 1e-12

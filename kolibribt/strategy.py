@@ -17,7 +17,7 @@ from . import validation as _val
 from .rules import CompiledExpression, RuleError, compile_expression
 from ._adv import simulate_advanced
 
-REASON_LABELS = {1: "stop", 2: "take_profit", 3: "signal", 4: "time", 5: "end_of_data"}
+REASON_LABELS = {1: "stop", 2: "take_profit", 3: "signal", 4: "time", 5: "end_of_data", 6: "take_profit_partial"}
 
 __all__ = ["Strategy", "Result", "SweepResult", "WalkForwardResult", "from_signals"]
 
@@ -530,6 +530,8 @@ class Strategy:
         self.max_bars: int = 0
         self.sizing_mode: str = "fixed"
         self.sizing_value: float | None = None
+        self.entry_order_spec: dict[str, Any] = {"type": "market"}
+        self.partial_spec: dict[str, Any] = {}
         self._compiled: dict[tuple, CompiledExpression] = {}
 
     @classmethod
@@ -626,6 +628,55 @@ class Strategy:
             raise ValueError(f"unknown sizing mode {mode!r}")
         self.sizing_mode = mode
         self.sizing_value = None if value is None else float(value)
+        return self
+
+    def entry_orders(
+        self,
+        type: str = "market",
+        *,
+        ticks: float | None = None,
+        tick_size: float | None = None,
+        pct: float | None = None,
+        fraction: float | None = None,
+        ttl_bars: int = 1,
+    ) -> "Strategy":
+        """Entry order type: ``market`` (next open), ``limit`` or ``stop``.
+
+        For limit/stop the order level is offset from the signal bar's close by
+        ``ticks``/``pct``/``fraction`` (default 0). ``ttl_bars`` = validity in
+        bars (0 = until the end of data).
+        """
+        if type not in ("market", "limit", "stop"):
+            raise ValueError(f"unknown entry order type {type!r}")
+        self.entry_order_spec = {
+            "type": type, "ticks": ticks, "tick_size": tick_size,
+            "pct": pct, "fraction": fraction, "ttl_bars": int(ttl_bars),
+        }
+        return self
+
+    def partial_take_profit(
+        self,
+        fraction: float = 0.5,
+        *,
+        second_target_ticks: float | None = None,
+        second_target_pct: float | None = None,
+        second_target_fraction: float | None = None,
+        tick_size: float | None = None,
+    ) -> "Strategy":
+        """Close ``fraction`` of the position at the take-profit and keep the rest.
+
+        The remainder keeps the same stop; if a second target is given it is
+        used for the remainder, otherwise the remainder has no take-profit.
+        """
+        if not (0.0 < float(fraction) < 1.0):
+            raise ValueError("fraction must be in (0, 1)")
+        self.partial_spec = {
+            "fraction": float(fraction),
+            "second_target_ticks": second_target_ticks,
+            "second_target_pct": second_target_pct,
+            "second_target_fraction": second_target_fraction,
+            "tick_size": tick_size,
+        }
         return self
 
     def initial_cash(self, value: float) -> "Strategy":
@@ -791,7 +842,38 @@ class Strategy:
             or be > 0.0
             or self.max_bars > 0
             or self.sizing_mode != "fixed"
+            or self.entry_order_spec.get("type", "market") != "market"
+            or bool(self.partial_spec)
         )
+
+    def _order_and_partial(self, ctx: dict[str, Any]) -> tuple[str, float, int, float, float]:
+        med = float(ctx["med_close"])
+        mult = float(self.multiplier)
+        spec = self.entry_order_spec or {"type": "market"}
+        otype = str(spec.get("type", "market"))
+        off = 0.0
+        if spec.get("fraction") is not None:
+            off = float(spec["fraction"])
+        elif spec.get("pct") is not None:
+            off = float(spec["pct"]) / 100.0
+        elif spec.get("ticks") is not None:
+            ts = spec.get("tick_size")
+            ts = float(ts) if ts is not None else 1.0
+            off = float(spec["ticks"]) * ts * mult / med
+        ttl = int(spec.get("ttl_bars", 1)) if otype != "market" else 1
+        ps = self.partial_spec or {}
+        pfrac = float(ps.get("fraction", 0.0)) if ps else 0.0
+        tp2 = 0.0
+        if ps:
+            if ps.get("second_target_fraction") is not None:
+                tp2 = float(ps["second_target_fraction"])
+            elif ps.get("second_target_pct") is not None:
+                tp2 = float(ps["second_target_pct"]) / 100.0
+            elif ps.get("second_target_ticks") is not None:
+                ts = ps.get("tick_size")
+                ts = float(ts) if ts is not None else 1.0
+                tp2 = float(ps["second_target_ticks"]) * ts * mult / med
+        return otype, float(off), ttl, pfrac, float(tp2)
 
     def _run_one(
         self,
@@ -810,6 +892,7 @@ class Strategy:
         e_long = le & ~se
         e_short = se & ~le
         sl, tp, fee_frac, slip_frac, trail, be = self._fractions(ctx, params)
+        otype, off, ttl, pfrac, tp2 = self._order_and_partial(ctx)
         fr = ctx["frame"]
         adv = self._use_advanced(trail, be)
         if adv or record_trades:
@@ -835,6 +918,11 @@ class Strategy:
                 max_bars=int(self.max_bars),
                 sizing_mode=self.sizing_mode,
                 size_value=float(size_value),
+                entry_order_type=otype,
+                entry_offset_frac=off,
+                entry_ttl_bars=ttl,
+                partial_frac=pfrac,
+                tp2_frac=tp2,
                 record_trades=bool(record_trades),
             )
             day_eq_usd = out["day_eq"]

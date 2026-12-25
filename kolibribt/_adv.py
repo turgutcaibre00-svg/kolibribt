@@ -1,5 +1,19 @@
-"""Advanced bar-by-bar kernel: trade log, trailing/breakeven stops, time exits
-and position-sizing modes. Defaults reproduce ``simulate_fast_bits_nb`` exactly.
+"""Advanced bar kernel: trade log, trailing/breakeven stops, time exits,
+position-sizing modes, limit/stop entry orders and partial take-profit.
+
+Default parameters reproduce ``simulate_fast_bits_nb`` exactly (parity tested).
+Entry orders:
+  * market (0): fill at next bar's open (+slippage) — reference behaviour;
+  * limit  (1): order level = signal-bar close * (1 -/+ offset) for long/short;
+    fills when low <= level (long) / high >= level (short) at
+    min(open, level) / max(open, level) (gap-aware, no slippage);
+  * stop   (2): order level = signal-bar close * (1 +/- offset) for long/short;
+    fills when high >= level (long) / low <= level (short) at
+    max(open, level)*(1+slip) / min(open, level)*(1-slip).
+Orders are valid for ``entry_ttl`` bars (0 = until end); signals while an
+order is pending are ignored. Partial take-profit closes ``partial_frac`` of
+the position at the first target and keeps the remainder with the same stop
+and an optional second target.
 """
 from __future__ import annotations
 
@@ -17,11 +31,16 @@ REASON_TP = 2
 REASON_SIGNAL = 3
 REASON_TIME = 4
 REASON_END = 5
+REASON_PARTIAL = 6
 
 SIZE_FIXED = 0
 SIZE_RISK = 1
 SIZE_NOTIONAL = 2
 SIZE_LEVERAGE = 3
+
+ORDER_MARKET = 0
+ORDER_LIMIT = 1
+ORDER_STOP = 2
 
 
 @njit(cache=True, nogil=True)
@@ -46,6 +65,11 @@ def simulate_advanced_nb(
     max_bars,
     sizing_mode,
     size_value,
+    entry_order_type,
+    entry_offset_frac,
+    entry_ttl,
+    partial_frac,
+    tp2_frac,
     record_trades,
     max_trades,
 ):
@@ -96,22 +120,78 @@ def simulate_advanced_nb(
         else:
             e = es
             direction = -1
-        g = e + 1
-        if g >= n:
-            break
+
+        # ---- resolve the entry (market at next open, or limit/stop order) ----
+        if entry_order_type == ORDER_MARKET:
+            g = e + 1
+            if g >= n:
+                break
+            oj = open_a[g]
+            if direction > 0:
+                fill = oj * (1.0 + slip_frac)
+            else:
+                fill = oj * (1.0 - slip_frac)
+        else:
+            if direction > 0:
+                if entry_order_type == ORDER_LIMIT:
+                    level = close_a[e] * (1.0 - entry_offset_frac)
+                else:
+                    level = close_a[e] * (1.0 + entry_offset_frac)
+            else:
+                if entry_order_type == ORDER_LIMIT:
+                    level = close_a[e] * (1.0 + entry_offset_frac)
+                else:
+                    level = close_a[e] * (1.0 - entry_offset_frac)
+            start_j = e + 1
+            if start_j >= n:
+                break
+            end_j = n - 1 if entry_ttl <= 0 else min(n - 1, e + entry_ttl)
+            g = -1
+            fill = 0.0
+            jj = start_j
+            while jj <= end_j:
+                if direction > 0:
+                    if entry_order_type == ORDER_LIMIT:
+                        if low_a[jj] <= level:
+                            g = jj
+                            fill = open_a[jj] if open_a[jj] < level else level
+                            break
+                    else:
+                        if high_a[jj] >= level:
+                            g = jj
+                            fill = (open_a[jj] if open_a[jj] > level else level) * (1.0 + slip_frac)
+                            break
+                else:
+                    if entry_order_type == ORDER_LIMIT:
+                        if high_a[jj] >= level:
+                            g = jj
+                            fill = open_a[jj] if open_a[jj] > level else level
+                            break
+                    else:
+                        if low_a[jj] <= level:
+                            g = jj
+                            fill = (open_a[jj] if open_a[jj] < level else level) * (1.0 - slip_frac)
+                            break
+                jj += 1
+            if g < 0:
+                # order expired / never filled: skip this signal and look for the next one
+                i = e + 1
+                while next_de < i:
+                    day_eq[day_k] = last_eq
+                    day_k += 1
+                    next_de = day_end[day_k] if day_k < nd else n
+                continue
 
         while next_de < g:
             day_eq[day_k] = last_eq
             day_k += 1
             next_de = day_end[day_k] if day_k < nd else n
 
-        oj = open_a[g]
+        entry = fill
         if direction > 0:
-            entry = oj * (1.0 + slip_frac)
             stop = entry * (1.0 - sl_stop) if sl_stop > 0.0 else 0.0
             tp = entry * (1.0 + tp_stop) if tp_stop > 0.0 else 0.0
         else:
-            entry = oj * (1.0 - slip_frac)
             stop = entry * (1.0 + sl_stop) if sl_stop > 0.0 else 0.0
             tp = entry * (1.0 - tp_stop) if tp_stop > 0.0 else 0.0
 
@@ -130,7 +210,10 @@ def simulate_advanced_nb(
             c_trade = float(contracts_arg)
         entry_fee = entry * c_trade * fee_frac
         pos = direction
-        peak_px = entry + (peak_eq - cash + entry_fee) / c_trade if pos > 0 else entry - (peak_eq - cash + entry_fee) / c_trade
+        pos_size = c_trade
+        entry_fee_rem = entry_fee
+        partial_done = False
+        peak_px = entry + (peak_eq - cash + entry_fee_rem) / pos_size if pos > 0 else entry - (peak_eq - cash + entry_fee_rem) / pos_size
         trough_px = np.inf if pos > 0 else -np.inf
         best_px = entry
         j = g
@@ -141,22 +224,20 @@ def simulate_advanced_nb(
                 oj2 = open_a[j]
                 if pos > 0:
                     ex = oj2 * (1.0 - slip_frac)
-                    gross = (ex - entry) * c_trade
+                    gross = (ex - entry) * pos_size
                 else:
                     ex = oj2 * (1.0 + slip_frac)
-                    gross = (entry - ex) * c_trade
-                p = gross - ex * c_trade * fee_frac - entry_fee
+                    gross = (entry - ex) * pos_size
+                p = gross - ex * pos_size * fee_frac - entry_fee_rem
                 cash += p
+                pnls[nt] = p
                 if record_trades:
-                    pnls[nt] = p
                     tr_entry[nt] = g
                     tr_exit[nt] = j
                     tr_epx[nt] = entry
                     tr_xpx[nt] = ex
                     tr_side[nt] = pos
                     tr_reason[nt] = REASON_SIGNAL
-                else:
-                    pnls[nt] = p
                 nt += 1
                 last_eq = cash
                 if j == next_de:
@@ -167,16 +248,15 @@ def simulate_advanced_nb(
                 i = j
                 break
 
-            # time exit at bar open
             if max_bars > 0 and (j - g) >= max_bars:
                 oj3 = open_a[j]
                 if pos > 0:
                     ex = oj3 * (1.0 - slip_frac)
-                    gross = (ex - entry) * c_trade
+                    gross = (ex - entry) * pos_size
                 else:
                     ex = oj3 * (1.0 + slip_frac)
-                    gross = (entry - ex) * c_trade
-                p = gross - ex * c_trade * fee_frac - entry_fee
+                    gross = (entry - ex) * pos_size
+                p = gross - ex * pos_size * fee_frac - entry_fee_rem
                 cash += p
                 pnls[nt] = p
                 if record_trades:
@@ -223,91 +303,117 @@ def simulate_advanced_nb(
             if hit:
                 if pos > 0:
                     ex = hit_px * (1.0 - slip_frac) if is_stop else hit_px
-                    gross = (ex - entry) * c_trade
+                    gross = (ex - entry) * pos_size
                 else:
                     ex = hit_px * (1.0 + slip_frac) if is_stop else hit_px
-                    gross = (entry - ex) * c_trade
-                p = gross - ex * c_trade * fee_frac - entry_fee
-                cash += p
-                pnls[nt] = p
-                if record_trades:
-                    tr_entry[nt] = g
-                    tr_exit[nt] = j
-                    tr_epx[nt] = entry
-                    tr_xpx[nt] = ex
-                    tr_side[nt] = pos
-                    tr_reason[nt] = REASON_STOP if is_stop else REASON_TP
-                nt += 1
-                pos = 0
-                last_eq = cash
-                if cash >= peak_eq:
-                    peak_eq = cash
-                    peak_bar = j
+                    gross = (entry - ex) * pos_size
+                if (not is_stop) and partial_frac > 0.0 and not partial_done:
+                    # partial take-profit: close partial_frac of the position
+                    qty = pos_size * partial_frac
+                    fee_part = ex * qty * fee_frac
+                    entry_fee_part = entry_fee_rem * partial_frac
+                    p = gross * partial_frac - fee_part - entry_fee_part
+                    cash += p
+                    pnls[nt] = p
+                    if record_trades:
+                        tr_entry[nt] = g
+                        tr_exit[nt] = j
+                        tr_epx[nt] = entry
+                        tr_xpx[nt] = ex
+                        tr_side[nt] = pos
+                        tr_reason[nt] = REASON_PARTIAL
+                    nt += 1
+                    pos_size = pos_size - qty
+                    entry_fee_rem = entry_fee_rem - entry_fee_part
+                    partial_done = True
+                    # re-express the peak in price space with the reduced position
+                    peak_px = entry + (peak_eq - cash + entry_fee_rem) / pos_size if pos > 0 else entry - (peak_eq - cash + entry_fee_rem) / pos_size
+                    trough_px = np.inf if pos > 0 else -np.inf
+                    if tp2_frac > 0.0:
+                        tp = entry * (1.0 + tp2_frac) if pos > 0 else entry * (1.0 - tp2_frac)
+                    else:
+                        tp = 0.0
                 else:
-                    dur = j - peak_bar
-                    if dur > max_dur:
-                        max_dur = dur
-                    dd = cash / peak_eq - 1.0
-                    if dd < -max_dd_pct / 100.0:
-                        max_dd_pct = -dd * 100.0
-                last_sample_eq = cash
-                had_sample = True
-                if j == next_de:
-                    day_eq[day_k] = last_eq
-                    day_k += 1
-                    next_de = day_end[day_k] if day_k < nd else n
-                if j == g:
-                    i = j
-                else:
-                    i = j + 1
-                break
+                    p = gross - ex * pos_size * fee_frac - entry_fee_rem
+                    cash += p
+                    pnls[nt] = p
+                    if record_trades:
+                        tr_entry[nt] = g
+                        tr_exit[nt] = j
+                        tr_epx[nt] = entry
+                        tr_xpx[nt] = ex
+                        tr_side[nt] = pos
+                        tr_reason[nt] = REASON_STOP if is_stop else REASON_TP
+                    nt += 1
+                    pos = 0
+                    last_eq = cash
+                    if cash >= peak_eq:
+                        peak_eq = cash
+                        peak_bar = j
+                    else:
+                        dur = j - peak_bar
+                        if dur > max_dur:
+                            max_dur = dur
+                        dd = cash / peak_eq - 1.0
+                        if dd < -max_dd_pct / 100.0:
+                            max_dd_pct = -dd * 100.0
+                    last_sample_eq = cash
+                    had_sample = True
+                    if j == next_de:
+                        day_eq[day_k] = last_eq
+                        day_k += 1
+                        next_de = day_end[day_k] if day_k < nd else n
+                    if j == g:
+                        i = j
+                    else:
+                        i = j + 1
+                    break
 
             # mark-to-market close
             cj = close_a[j]
             if pos > 0:
                 if cj >= peak_px:
-                    peak_eq = cash + c_trade * (cj - entry) - entry_fee
+                    peak_eq = cash + pos_size * (cj - entry) - entry_fee_rem
                     peak_px = cj
                     peak_bar = j
                     trough_px = np.inf
                 else:
                     if cj < trough_px:
                         trough_px = cj
-                        dd = (cash + c_trade * (cj - entry) - entry_fee) / peak_eq - 1.0
+                        dd = (cash + pos_size * (cj - entry) - entry_fee_rem) / peak_eq - 1.0
                         if dd < -max_dd_pct / 100.0:
                             max_dd_pct = -dd * 100.0
                     dur = j - peak_bar
                     if dur > max_dur:
                         max_dur = dur
-                    last_sample_eq = cash + c_trade * (cj - entry) - entry_fee
+                    last_sample_eq = cash + pos_size * (cj - entry) - entry_fee_rem
                     had_sample = True
             else:
                 if cj <= peak_px:
-                    peak_eq = cash + c_trade * (entry - cj) - entry_fee
+                    peak_eq = cash + pos_size * (entry - cj) - entry_fee_rem
                     peak_px = cj
                     peak_bar = j
                     trough_px = -np.inf
                 else:
                     if cj > trough_px:
                         trough_px = cj
-                        dd = (cash + c_trade * (entry - cj) - entry_fee) / peak_eq - 1.0
+                        dd = (cash + pos_size * (entry - cj) - entry_fee_rem) / peak_eq - 1.0
                         if dd < -max_dd_pct / 100.0:
                             max_dd_pct = -dd * 100.0
                     dur = j - peak_bar
                     if dur > max_dur:
                         max_dur = dur
-                    last_sample_eq = cash + c_trade * (entry - cj) - entry_fee
+                    last_sample_eq = cash + pos_size * (entry - cj) - entry_fee_rem
                     had_sample = True
             if j == next_de:
                 if pos > 0:
-                    last_eq = cash + c_trade * (cj - entry) - entry_fee
+                    last_eq = cash + pos_size * (cj - entry) - entry_fee_rem
                 else:
-                    last_eq = cash + c_trade * (entry - cj) - entry_fee
+                    last_eq = cash + pos_size * (entry - cj) - entry_fee_rem
                 day_eq[day_k] = last_eq
                 day_k += 1
                 next_de = day_end[day_k] if day_k < nd else n
 
-            # exit signal at this close -> fill next open
             if pos > 0:
                 if xl_c < j:
                     xl_c = _next_set_bit(xl_bits, n, j)
@@ -319,7 +425,6 @@ def simulate_advanced_nb(
                 if xs_c == j:
                     exit_pending = True
 
-            # trailing stop / breakeven update (active from next bar)
             if trail_frac > 0.0:
                 if pos > 0:
                     if hh > best_px:
@@ -347,11 +452,11 @@ def simulate_advanced_nb(
             if j >= n:
                 cj2 = close_a[n - 1]
                 if pos > 0:
-                    gross = (cj2 - entry) * c_trade
+                    gross = (cj2 - entry) * pos_size
                 else:
-                    gross = (entry - cj2) * c_trade
+                    gross = (entry - cj2) * pos_size
                 # reference semantics: end-of-data closing trade carries the exit fee only
-                p = gross - cj2 * c_trade * fee_frac
+                p = gross - cj2 * pos_size * fee_frac
                 pnls[nt] = p
                 if record_trades:
                     tr_entry[nt] = g
@@ -413,6 +518,11 @@ def simulate_advanced(
     max_bars: int = 0,
     sizing_mode: str = "fixed",
     size_value: float | None = None,
+    entry_order_type: str = "market",
+    entry_offset_frac: float = 0.0,
+    entry_ttl_bars: int = 1,
+    partial_frac: float = 0.0,
+    tp2_frac: float = 0.0,
     record_trades: bool = True,
 ) -> dict[str, Any]:
     """Run the advanced kernel; returns dict with day_eq, pnls, trade records, DD."""
@@ -427,11 +537,17 @@ def simulate_advanced(
     mode_map = {"fixed": SIZE_FIXED, "risk": SIZE_RISK, "notional": SIZE_NOTIONAL, "leverage": SIZE_LEVERAGE}
     if sizing_mode not in mode_map:
         raise ValueError(f"unknown sizing_mode {sizing_mode!r}")
+    order_map = {"market": ORDER_MARKET, "limit": ORDER_LIMIT, "stop": ORDER_STOP}
+    if entry_order_type not in order_map:
+        raise ValueError(f"unknown entry_order_type {entry_order_type!r}")
+    if partial_frac < 0.0 or partial_frac >= 1.0:
+        raise ValueError("partial_frac must be in [0, 1)")
     smode = mode_map[sizing_mode]
+    omode = order_map[entry_order_type]
     if size_value is None:
         size_value = float(contracts)
-    # trades <= number of entry signal bits; pnls always needs this capacity
-    max_trades = max(2, _count_entry_bits(long_bits) + _count_entry_bits(short_bits) + 2)
+    entries = _count_entry_bits(long_bits) + _count_entry_bits(short_bits)
+    max_trades = max(2, entries * (2 if partial_frac > 0.0 else 1) + 2)
     res = simulate_advanced_nb(
         o, h, l, c,
         np.ascontiguousarray(long_bits, dtype=np.uint64),
@@ -441,7 +557,10 @@ def simulate_advanced(
         de, float(contracts), float(sl_stop), float(tp_stop),
         float(fees_frac), float(slip_frac), float(init_cash),
         float(trail_frac), float(be_trigger_frac), int(max_bars),
-        int(smode), float(size_value), 1 if record_trades else 0, int(max_trades),
+        int(smode), float(size_value),
+        int(omode), float(entry_offset_frac), int(entry_ttl_bars),
+        float(partial_frac), float(tp2_frac),
+        1 if record_trades else 0, int(max_trades),
     )
     (day_eq, pnls, tr_entry, tr_exit, tr_epx, tr_xpx, tr_side, tr_reason, nt, mdd, mdur) = res
     return {
