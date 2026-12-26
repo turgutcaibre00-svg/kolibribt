@@ -1,5 +1,4 @@
-# Publish to PyPI on tag push. Copy to .github/workflows/release.yml
-# (needs GitHub auth with "workflow" scope; uses PyPI trusted publishing).
+# Publish to PyPI on tag push via PyPI trusted publishing.
 name: Release
 on:
   push:

@@ -1,4 +1,4 @@
-name: CI (copy to .github/workflows/ci.yml; requires GitHub auth with workflow scope)
+name: CI
 on:
   push:
     branches: [main]
