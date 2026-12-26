@@ -46,10 +46,7 @@ pub fn rolling_mean_core(x: &[f64], window: i64, out: &mut [f64]) {
     let mut cnt = 0usize;
     for i in 0..n {
         let v = x[i];
-        if v.is_nan() {
-            s = 0.0;
-            cnt = 0;
-        } else {
+        if !v.is_nan() {
             s += v;
             cnt += 1;
         }
@@ -323,6 +320,12 @@ mod tests {
         assert!(out[0].is_nan() && out[1] == 1.0 && out[4] == 4.0);
         rolling_mean_core(&x, 3, &mut out);
         assert!((out[2] - 2.0).abs() < 1e-12 && (out[4] - 4.0).abs() < 1e-12);
+        // NaN windows are NaN, then the mean recovers once NaN slides out.
+        let xn = [1.0, 2.0, f64::NAN, 4.0, 5.0, 6.0];
+        let mut outn = [0.0; 6];
+        rolling_mean_core(&xn, 3, &mut outn);
+        assert!(outn[2].is_nan() && outn[3].is_nan() && outn[4].is_nan());
+        assert!((outn[5] - 5.0).abs() < 1e-12);
         ema_core(&x, 2, &mut out);
         assert!((out[0] - 1.0).abs() < 1e-12);
         rsi_core(&x, 3, &mut out);

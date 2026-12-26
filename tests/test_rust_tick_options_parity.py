@@ -114,6 +114,10 @@ def test_indicators_native_values():
     h = x + np.abs(rng.normal(0.0, 1.0, n))
     l = x - np.abs(rng.normal(0.0, 1.0, n))
     v = rng.uniform(1.0, 5.0, n)
+    xn = np.arange(10, dtype=float); xn[4] = np.nan
+    smn = kbt.indicators.sma(xn, 3)
+    assert np.isnan(smn[4]) and np.isnan(smn[5]) and np.isnan(smn[6])
+    assert smn[7] == pytest.approx(np.mean([5.0, 6.0, 7.0]))
     np.testing.assert_allclose(kbt.indicators.shift(x, 1)[1:], x[:-1], equal_nan=True)
     np.testing.assert_allclose(kbt.indicators.diff(x, 2)[2:], x[2:] - x[:-2], equal_nan=True)
     sma = kbt.indicators.sma(x, 20)

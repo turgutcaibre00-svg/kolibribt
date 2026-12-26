@@ -20,6 +20,7 @@ nav:
   - Strategy Rust migration: rust-strategy-migration.md
   - API overview: api.md
   - Benchmarks: benchmarks.md
+  - Publishing: publishing.md
 markdown_extensions:
   - admonition
   - fenced_code
