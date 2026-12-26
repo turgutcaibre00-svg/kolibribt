@@ -6,7 +6,7 @@
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       
-        <meta name="description" content="Event-sparse, numba/Rust bar backtesting engine for fast parameter sweeps">
+        <meta name="description" content="Event-sparse pure-Rust backtesting for bars, tick/L2 orderflow and options">
       
       
       
@@ -14,7 +14,7 @@
         <link rel="prev" href="../quickstart/">
       
       
-        <link rel="next" href="../api/">
+        <link rel="next" href="../tick_l2/">
       
       
         
@@ -335,6 +335,114 @@
   
   
     <li class="md-nav__item">
+      <a href="../tick_l2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tick & L2 orderflow
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../options/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Options
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rust-core/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust core
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rust-strategy-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Strategy Rust migration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../api/" class="md-nav__link">
         
   
@@ -422,9 +530,9 @@
 
 <h1 id="rule-expressions">Rule expressions<a class="headerlink" href="#rule-expressions" title="Permanent link">&para;</a></h1>
 <p>Rules are plain strings: <code>long_entry</code>, <code>short_entry</code>, <code>long_exit</code>, <code>short_exit</code>.
-They are parsed with <code>ast</code>, validated against a whitelist, turned into a small
-function and compiled with numba (float64 element-wise semantics). Boolean results
-are packed into bitsets and fed to the event-sparse kernel.</p>
+They are parsed, validated and evaluated by the Rust rule engine
+(float64 element-wise semantics). Boolean results can be emitted directly as
+bitsets and fed to the event-sparse kernel.</p>
 <blockquote>
 <p>Use parentheses around comparisons when combining with <code>&amp;</code> / <code>|</code>:
 <code>(dev &gt; thr) &amp; (delta &gt; 0.0)</code>. <code>and</code> / <code>or</code> / <code>not</code> are also accepted and

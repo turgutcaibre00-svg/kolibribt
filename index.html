@@ -6,7 +6,7 @@
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       
-        <meta name="description" content="Event-sparse, numba/Rust bar backtesting engine for fast parameter sweeps">
+        <meta name="description" content="Event-sparse pure-Rust backtesting for bars, tick/L2 orderflow and options">
       
       
       
@@ -333,6 +333,114 @@
   
   
     <li class="md-nav__item">
+      <a href="tick_l2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tick & L2 orderflow
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="options/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Options
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="rust-core/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust core
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="rust-strategy-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Strategy Rust migration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="api/" class="md-nav__link">
         
   
@@ -419,19 +527,24 @@
 
 
 <h1 id="kolibribt">KolibriBT<a class="headerlink" href="#kolibribt" title="Permanent link">&para;</a></h1>
-<p>Fast, event-sparse bar backtesting engine with a Nautilus-like execution model.
-Built for sweeping thousands of parameter sets over millions of one-second bars
-in seconds.</p>
+<p>Fast, event-sparse backtesting engine with a Nautilus-like execution model for
+<strong>bars, tick/L2 orderflow and options</strong>. Built for sweeping thousands of
+parameter sets over millions of one-second bars in seconds.</p>
 <p><strong>Highlights</strong></p>
 <ul>
-<li>numba and native Rust cores (same semantics, bit-exact parity tests)</li>
+<li><strong>full Rust compute core</strong> for bars, tick/L2 orderflow and options (same
+  semantics, parity/golden-trace tests; Rust is the only backend)</li>
 <li>RS/TP/SL style bar strategies, limit/stop entries, partial take-profit,
   trailing/breakeven, time exits, position-sizing modes</li>
-<li>safe rule DSL compiled to numba (or fused directly to bitsets)</li>
+<li>safe rule DSL parsed/evaluated in Rust (fused directly to bitsets)</li>
 <li>Strategy / Result / SweepResult / WalkForwardResult API, <code>from_signals</code></li>
 <li>Monte Carlo, Deflated Sharpe, PBO (CSCV), walk-forward re-selection</li>
 <li>multi-symbol portfolios, metrics, monthly/drawdown tables, HTML tearsheet</li>
 <li>optional matplotlib plotting; CSV/Parquet loaders with CME trading days</li>
+<li>tick/quote and L2 depth orderflow features (microprice, imbalance, OFI,
+  trade flow) + depth-sweep simulators (<code>kolibribt.tick</code>)</li>
+<li>Black-Scholes price/greeks/implied volatility + option structures + multi-leg
+  backtester (<code>kolibribt.options</code>)</li>
 </ul>
 <pre><code class="language-python">import kolibribt as kbt
 

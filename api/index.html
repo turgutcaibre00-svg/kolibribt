@@ -6,12 +6,12 @@
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       
-        <meta name="description" content="Event-sparse, numba/Rust bar backtesting engine for fast parameter sweeps">
+        <meta name="description" content="Event-sparse pure-Rust backtesting for bars, tick/L2 orderflow and options">
       
       
       
       
-        <link rel="prev" href="../rules/">
+        <link rel="prev" href="../rust-strategy-migration/">
       
       
         <link rel="next" href="../benchmarks/">
@@ -322,6 +322,114 @@
       
   
   
+  
+  
+    <li class="md-nav__item">
+      <a href="../tick_l2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tick & L2 orderflow
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../options/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Options
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rust-core/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust core
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rust-strategy-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Strategy Rust migration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
     
   
   
@@ -444,6 +552,28 @@
     <span class="md-ellipsis">
       
         Metrics (kbt.metrics)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tick-l2-kbttick" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tick / L2 (kbt.tick)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#options-kbtoptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Options (kbt.options)
       
     </span>
   </a>
@@ -577,6 +707,28 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#tick-l2-kbttick" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tick / L2 (kbt.tick)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#options-kbtoptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Options (kbt.options)
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -668,6 +820,17 @@
 <p><code>sharpe</code>, <code>sortino</code>, <code>calmar</code>, <code>max_drawdown</code>, <code>drawdown_duration</code>, <code>cagr</code>,
 <code>profit_factor</code>, <code>trade_stats</code>, <code>drawdowns_table</code>, <code>distribution_stats</code>,
 <code>alpha_beta</code>, <code>monthly_returns</code>, <code>stats</code>.</p>
+<h2 id="tick-l2-kbttick">Tick / L2 (<code>kbt.tick</code>)<a class="headerlink" href="#tick-l2-kbttick" title="Permanent link">&para;</a></h2>
+<p><code>microprice</code>, <code>spread_ticks</code>, <code>order_book_imbalance</code>, <code>depth_imbalance</code>,
+<code>order_flow_imbalance</code>, <code>trade_flow_imbalance</code>, <code>trade_delta</code>, <code>depth_vwap</code>,
+<code>l2_features</code>, <code>simulate_ticks</code>, <code>simulate_l2</code>, <code>TickResult</code>,
+<code>ticks_from_dataframe</code>, <code>l2_from_dataframe</code>, <code>load_ticks</code>, <code>load_l2</code>.</p>
+<h2 id="options-kbtoptions">Options (<code>kbt.options</code>)<a class="headerlink" href="#options-kbtoptions" title="Permanent link">&para;</a></h2>
+<p><code>bs_price</code>, <code>bs_greeks</code>, <code>implied_volatility</code>, <code>expiry_payoff</code>/<code>option_payoff</code>,
+<code>OptionLeg</code>, <code>OptionResult</code>, <code>simulate_options</code>; structures: <code>long_call</code>,
+<code>short_call</code>, <code>long_put</code>, <code>short_put</code>, <code>long_straddle</code>, <code>short_straddle</code>,
+<code>long_strangle</code>, <code>short_strangle</code>, <code>bull_call_spread</code>, <code>bear_call_spread</code>,
+<code>bull_put_spread</code>, <code>bear_put_spread</code>, <code>iron_condor</code>, <code>collar</code>.</p>
 
 
 
